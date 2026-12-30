@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use rudolf_script::Names;
+use rusthena_script::Names;
 use tracing::warn;
 
 use crate::{Ruleset, Source};

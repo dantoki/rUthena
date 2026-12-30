@@ -1,10 +1,10 @@
 //! Attacks, damage, experience and death.
 
-use rudolf_data::Ruleset;
-use rudolf_plugins::Hook;
-use rudolf_protocol::Pos;
-use rudolf_protocol::play::{self, Action, Blow, LevelUp};
-use rudolf_protocol::server::{self, Vanish, param};
+use rusthena_data::Ruleset;
+use rusthena_plugins::Hook;
+use rusthena_protocol::Pos;
+use rusthena_protocol::play::{self, Action, Blow, LevelUp};
+use rusthena_protocol::server::{self, Vanish, param};
 
 use crate::battle::{Outcome, strike};
 use crate::map::{Effect, Map, distance};

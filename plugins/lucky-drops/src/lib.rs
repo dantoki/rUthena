@@ -1,6 +1,6 @@
 //! Sample plugin: every tenth monster a player kills drops everything it can.
 
-use rudolf_plugin::{Player, Stat, hooks, monster_kind};
+use rusthena_plugin::{Player, Stat, hooks, monster_kind};
 
 const LUCKY_EVERY: u32 = 10;
 const CERTAIN: u32 = 10_000;

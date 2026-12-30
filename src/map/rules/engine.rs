@@ -9,9 +9,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use rudolf_cpp::{Json, Node, Obj, Place, Program, Result, State, Value};
-use rudolf_data::items::LazyScript;
-use rudolf_protocol::{Pos, play};
+use rusthena_cpp::{Json, Node, Obj, Place, Program, Result, State, Value};
+use rusthena_data::items::LazyScript;
+use rusthena_protocol::{Pos, play};
 
 use super::{Group, Message, Rules};
 use crate::grid::Grid;
@@ -443,7 +443,7 @@ impl Map {
 
     pub(crate) fn text(&mut self, value: Value) -> Vec<u8> {
         let Some(rules) = self.engine.rules.clone() else { return Vec::new() };
-        rules.program.string(self, value).map(|t| rudolf_cpp::bytes_of(&t)).unwrap_or_default()
+        rules.program.string(self, value).map(|t| rusthena_cpp::bytes_of(&t)).unwrap_or_default()
     }
 
     pub(crate) fn set(&mut self, on: Obj, name: &str, value: Value) {
@@ -457,7 +457,7 @@ impl Map {
     pub(crate) fn set_text(&mut self, on: Obj, name: &str, text: &[u8]) {
         let Some(rules) = self.engine.rules.clone() else { return };
         if let Some(to) = self.part(on, name) {
-            let text = rules.program.new_text(self, rudolf_cpp::text_of(text));
+            let text = rules.program.new_text(self, rusthena_cpp::text_of(text));
             let done = rules.program.fill(self, to, text).map(|()| Value::Null);
             self.checked(done);
         }
@@ -865,7 +865,7 @@ impl Map {
         if attacker > 0
             && let Some(monster) = self.monsters.get_mut(&id)
         {
-            if monster.target.is_none() || monster.mob.has(rudolf_data::mobs::mode::CHANGE_TARGET_MELEE) {
+            if monster.target.is_none() || monster.mob.has(rusthena_data::mobs::mode::CHANGE_TARGET_MELEE) {
                 monster.target = u32::try_from(attacker).ok();
             }
             self.set(object, "attacked_id", Value::Int(0));

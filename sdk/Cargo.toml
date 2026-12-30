@@ -1,9 +1,9 @@
 [package]
-name = "rudolf-plugin"
+name = "rusthena-plugin"
 version = "1.0.0"
 edition = "2024"
 license = "GPL-3.0-only"
-description = "Write plugins for RudolfEmu"
+description = "Write plugins for Rusthena"
 publish = false
 
 # Built for WebAssembly, so not part of the server's workspace.

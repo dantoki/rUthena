@@ -4,9 +4,9 @@
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
 
-use rudolf_protocol::play;
-use rudolf_protocol::server::{self, Character, Look, Vanish, WorldEntry};
-use rudolf_protocol::{Bytes, Pos};
+use rusthena_protocol::play;
+use rusthena_protocol::server::{self, Character, Look, Vanish, WorldEntry};
+use rusthena_protocol::{Bytes, Pos};
 
 fn reference() -> HashMap<&'static str, Vec<u8>> {
     include_str!("reference.txt")

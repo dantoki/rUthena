@@ -4,12 +4,12 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use rudolf_data::{GameData, Item, ItemType, Mob, Ruleset, Source, mobs::Drop};
-use rudolf_plugins::{Manifest, PluginSet};
-use rudolf_protocol::client::MapRequest;
-use rudolf_protocol::server::Character;
-use rudolf_protocol::{Bytes, Pos};
-use rudolf_script::{Symbol, Value, VarRef};
+use rusthena_data::{GameData, Item, ItemType, Mob, Ruleset, Source, mobs::Drop};
+use rusthena_plugins::{Manifest, PluginSet};
+use rusthena_protocol::client::MapRequest;
+use rusthena_protocol::server::Character;
+use rusthena_protocol::{Bytes, Pos};
+use rusthena_script::{Symbol, Value, VarRef};
 
 use crate::cells::Cells;
 use crate::clif::{ClientLink, Outbox, Packets};
@@ -51,7 +51,7 @@ fn game_data<'a>(npcs: &str, commands: impl Iterator<Item = &'a str>) -> GameDat
     data.items.add(item(APPLE, "Apple", ItemType::Usable));
     data.items.add(item(JELLOPY, "Jellopy", ItemType::Etc));
     let mut potion = item(POTION, "Red_Potion", ItemType::Healing);
-    potion.script = rudolf_data::items::LazyScript::new(Some("itemheal 45,0;"));
+    potion.script = rusthena_data::items::LazyScript::new(Some("itemheal 45,0;"));
     data.items.add(potion);
     data.items.add(Item {
         attack: 500,
@@ -83,11 +83,11 @@ fn game_data<'a>(npcs: &str, commands: impl Iterator<Item = &'a str>) -> GameDat
         drops: vec![Drop { item: "Jellopy".into(), rate: 10_000 }],
         ..Mob::default()
     });
-    let (entries, errors) = rudolf_script::file::parse("test.txt", npcs, &data.names);
+    let (entries, errors) = rusthena_script::file::parse("test.txt", npcs, &data.names);
     assert!(errors.is_empty(), "{errors:?}");
     for entry in entries {
         match entry {
-            rudolf_script::file::Entry::Function { name, program } => {
+            rusthena_script::file::Entry::Function { name, program } => {
                 data.npcs.functions.insert(Symbol::new(&name), program);
             }
             other => data.npcs.entries.push(other),
@@ -639,19 +639,19 @@ mod plugins {
     fn part(name: &str, extra: &str, code: &str) -> (Manifest, Option<Vec<u8>>) {
         let manifest = format!("name = \"{name}\"\nversion = \"1\"\napi = 1\n{RIGHTS}{extra}");
         let imports = r#"
-            (import "rudolf" "text" (func $text (param i32 i32) (result i32)))
-            (import "rudolf" "set_text" (func $set_text (param i32 i32)))
-            (import "rudolf" "arg_int" (func $arg_int (param i32) (result i64)))
-            (import "rudolf" "store_get" (func $store_get (param i32 i32 i32 i32 i32) (result i32)))
-            (import "rudolf" "store_set" (func $store_set (param i32 i32 i32 i32 i32) (result i32)))
-            (import "rudolf" "player_set" (func $player_set (param i32 i32 i64) (result i32)))
-            (import "rudolf" "player_get" (func $player_get (param i32 i32) (result i64)))
-            (import "rudolf" "give_item" (func $give_item (param i32 i32 i32) (result i32)))
-            (import "rudolf" "take_item" (func $take_item (param i32 i32 i32) (result i32)))
-            (import "rudolf" "drop_item" (func $drop_item (param i32 i32 i32) (result i32)))
-            (import "rudolf" "spawn_monster" (func $spawn (param i32 i32 i32) (result i32)))
-            (import "rudolf" "announce" (func $announce (param i32 i32)))
-            (import "rudolf" "warp" (func $warp (param i32 i32 i32 i32 i32) (result i32)))
+            (import "rusthena" "text" (func $text (param i32 i32) (result i32)))
+            (import "rusthena" "set_text" (func $set_text (param i32 i32)))
+            (import "rusthena" "arg_int" (func $arg_int (param i32) (result i64)))
+            (import "rusthena" "store_get" (func $store_get (param i32 i32 i32 i32 i32) (result i32)))
+            (import "rusthena" "store_set" (func $store_set (param i32 i32 i32 i32 i32) (result i32)))
+            (import "rusthena" "player_set" (func $player_set (param i32 i32 i64) (result i32)))
+            (import "rusthena" "player_get" (func $player_get (param i32 i32) (result i64)))
+            (import "rusthena" "give_item" (func $give_item (param i32 i32 i32) (result i32)))
+            (import "rusthena" "take_item" (func $take_item (param i32 i32 i32) (result i32)))
+            (import "rusthena" "drop_item" (func $drop_item (param i32 i32 i32) (result i32)))
+            (import "rusthena" "spawn_monster" (func $spawn (param i32 i32 i32) (result i32)))
+            (import "rusthena" "announce" (func $announce (param i32 i32)))
+            (import "rusthena" "warp" (func $warp (param i32 i32 i32 i32 i32) (result i32)))
             (memory (export "memory") 1)
             (data (i32.const 0) "key b") "#;
         let code = wat::parse_str(format!("(module {imports} {code})")).unwrap();
@@ -951,13 +951,13 @@ mod everyone {
                     map.run_events(now);
                 }
                 map.farewell(1, now);
-                map.leave(1, rudolf_protocol::server::Vanish::LoggedOut);
+                map.leave(1, rusthena_protocol::server::Vanish::LoggedOut);
                 map.effects.clear();
             }
         }
         let problems = game.problems();
         let total: u32 = problems.iter().map(|(_, n)| n).sum();
-        if std::env::var_os("RUDOLF_ALL_PROBLEMS").is_some() {
+        if std::env::var_os("RUSTHENA_ALL_PROBLEMS").is_some() {
             problems.iter().for_each(|(p, n)| println!("{n}x {p}"));
         }
         let mut kinds: HashMap<String, u32> = HashMap::new();

@@ -3,13 +3,13 @@
 
 use std::sync::Arc;
 
-use rudolf_data::Mob;
-use rudolf_plugins::Hook;
-use rudolf_protocol::client::MapRequest;
-use rudolf_protocol::play;
-use rudolf_protocol::server::{self, Look, Vanish};
-use rudolf_protocol::{Bytes, Pos};
-use rudolf_script::{Program, Stop, Thread, Value, VarRef};
+use rusthena_data::Mob;
+use rusthena_plugins::Hook;
+use rusthena_protocol::client::MapRequest;
+use rusthena_protocol::play;
+use rusthena_protocol::server::{self, Look, Vanish};
+use rusthena_protocol::{Bytes, Pos};
+use rusthena_script::{Program, Stop, Thread, Value, VarRef};
 use tracing::warn;
 
 use crate::map::{Effect, Map, NpcChange, sees};
@@ -104,7 +104,7 @@ impl Timer {
 
 impl Standing {
     pub fn new(npc: Arc<Npc>) -> Self {
-        let label = |(name, pc): (&rudolf_script::Symbol, &u32)| {
+        let label = |(name, pc): (&rusthena_script::Symbol, &u32)| {
             Some((name.name().strip_prefix("ontimer")?.parse().ok()?, *pc))
         };
         let mut labels: Vec<_> = npc.program().into_iter().flat_map(|p| &p.labels).filter_map(label).collect();

@@ -5,7 +5,7 @@
 //! exactly, including how ties are ordered in its heap and the size limit of
 //! its node table. `tests/paths.rs` checks it against paths from rAthena.
 
-use rudolf_protocol::Pos;
+use rusthena_protocol::Pos;
 
 use crate::cells::Cells;
 

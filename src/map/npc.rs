@@ -4,10 +4,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use rudolf_data::GameData;
-use rudolf_protocol::Pos;
-use rudolf_script::Program;
-use rudolf_script::file::{Entry, Place, Shop};
+use rusthena_data::GameData;
+use rusthena_protocol::Pos;
+use rusthena_script::Program;
+use rusthena_script::file::{Entry, Place, Shop};
 use tracing::{debug, warn};
 
 /// Object ids below this belong to accounts and items on the floor.
@@ -64,7 +64,7 @@ impl Npc {
 /// A line that puts monsters on a map.
 #[derive(Debug, Clone)]
 pub struct Spawn {
-    pub mob: Arc<rudolf_data::Mob>,
+    pub mob: Arc<rusthena_data::Mob>,
     pub name: String,
     pub level: u16,
     pub pos: Pos,
@@ -240,7 +240,7 @@ impl Npcs {
 }
 
 /// `--en--` and `--ja--` stand for the name in the monster table.
-pub fn shown_name(name: &str, mob: &rudolf_data::Mob) -> String {
+pub fn shown_name(name: &str, mob: &rusthena_data::Mob) -> String {
     match name {
         "" | "--en--" | "--ja--" => mob.name.clone(),
         other => other.split('#').next().unwrap_or(other).to_owned(),

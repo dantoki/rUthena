@@ -4,10 +4,10 @@ use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver as Inbox, channel};
 use std::sync::{Arc, Mutex};
 
-use rudolf_data::Ruleset;
-use rudolf_protocol::client::MapRequest;
-use rudolf_protocol::server::{Character, Vanish};
-use rudolf_protocol::{Bytes, Pos};
+use rusthena_data::Ruleset;
+use rusthena_protocol::client::MapRequest;
+use rusthena_protocol::server::{Character, Vanish};
+use rusthena_protocol::{Bytes, Pos};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use super::tests::{MAP, SWORDMAN, Scene, TOWN, all, game, on_map_thread};

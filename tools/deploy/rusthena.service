@@ -1,5 +1,5 @@
 [Unit]
-Description=RudolfEmu, a Ragnarok Online server
+Description=Rusthena, a Ragnarok Online server
 Wants=network-online.target
 After=network-online.target mariadb.service
 # Keep trying while the database is away.
@@ -7,9 +7,9 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=exec
-User=rudolf
-WorkingDirectory=/opt/rudolf
-ExecStart=/opt/rudolf/rudolf
+User=rusthena
+WorkingDirectory=/opt/rusthena
+ExecStart=/opt/rusthena/rusthena
 Restart=on-failure
 RestartSec=5
 # Saving everyone can wait minutes for a database that is away.

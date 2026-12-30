@@ -5,10 +5,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use rudolf_cpp::Value as RuleValue;
-use rudolf_data::items::LazyScript;
-use rudolf_script::vm::Args;
-use rudolf_script::{Flow, Host as _, Scope, Symbol, Thread, Value, VarRef};
+use rusthena_cpp::Value as RuleValue;
+use rusthena_data::items::LazyScript;
+use rusthena_script::vm::Args;
+use rusthena_script::{Flow, Host as _, Scope, Symbol, Thread, Value, VarRef};
 
 use crate::map::Map;
 use crate::npc::Npc;
@@ -33,7 +33,7 @@ fn uid(var: VarRef) -> i64 {
 }
 
 fn to_text(value: &Value) -> String {
-    rudolf_cpp::text_of(value.as_text().as_bytes())
+    rusthena_cpp::text_of(value.as_text().as_bytes())
 }
 
 impl Map {
@@ -111,7 +111,7 @@ impl Map {
 
     /// The script with this number. Behind those from the tables are the
     /// ones that rules made while the server runs.
-    pub(super) fn rule_script(&self, number: i64) -> Option<Arc<rudolf_script::Program>> {
+    pub(super) fn rule_script(&self, number: i64) -> Option<Arc<rusthena_script::Program>> {
         let rules = self.engine.rules.as_ref()?;
         let at = usize::try_from(number).ok()?.checked_sub(1)?;
         let names = &self.game.data.names;

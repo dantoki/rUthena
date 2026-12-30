@@ -1,5 +1,5 @@
 [package]
-name = "rudolf-common"
+name = "rusthena-common"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -17,11 +17,11 @@ argon2 = "0.6"
 bytes.workspace = true
 clap = { version = "4", features = ["derive"] }
 rand = "0.10"
-rudolf-data = { path = "../data" }
-rudolf-map = { path = "../map" }
-rudolf-plugins = { path = "../plugins" }
-rudolf-protocol = { path = "../protocol" }
-rudolf-script = { path = "../script" }
+rusthena-data = { path = "../data" }
+rusthena-map = { path = "../map" }
+rusthena-plugins = { path = "../plugins" }
+rusthena-protocol = { path = "../protocol" }
+rusthena-script = { path = "../script" }
 md-5 = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

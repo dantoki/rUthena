@@ -1,4 +1,4 @@
-# RudolfEmu design
+# Rusthena design
 
 A new Ragnarok Online server in Rust for Linux and Windows. It reuses rAthena's
 data, NPC scripts and rules, but not its server architecture.
@@ -82,7 +82,7 @@ A plugin is a folder with `plugin.toml` and, all optional, `plugin.wasm`, `db/` 
 - **Before hooks** can change or cancel an action. **After hooks** react to it.
 - Hooks so far: login, logout, chat, command, script command, map change, damage,
   death, drop, item use, timer. Skill use, trade and status change have none yet.
-- **The server owner grants permissions** in `conf/rudolf.toml`. What a plugin imports is
+- **The server owner grants permissions** in `conf/rusthena.toml`. What a plugin imports is
   checked when it is loaded, so a missing permission cannot be found out by a player.
 - Each map worker has its own copy of a plugin. No worker waits for another, but
   shared data has to go through the plugin's saved data.
@@ -135,26 +135,26 @@ program. One run per case, so small differences mean little:
 | Case | Server | Typical answer | Slowest 1% | CPU | Memory |
 |---|---|---|---|---|---|
 | 1,000 players, spread | rAthena | 0.69 ms | 15.7 ms | 53% | 734 MB |
-| | RudolfEmu | 0.37 ms | 1.1 ms | 63–72% | 1,084 MB |
+| | Rusthena | 0.37 ms | 1.1 ms | 63–72% | 1,084 MB |
 | 400 players, one crowd | rAthena | 7.4 ms | 24 ms | 93% | 541 MB |
-| | RudolfEmu | 6.7 ms | 13 ms | 73–77% | about 900 MB |
+| | Rusthena | 6.7 ms | 13 ms | 73–77% | about 900 MB |
 | 1,000 players, one crowd | rAthena | 48 ms | 466 ms | 99% | 746 MB |
-| | RudolfEmu | 9–11 ms | 24–28 ms | 345–381% | about 1,000 MB |
+| | Rusthena | 9–11 ms | 24–28 ms | 345–381% | about 1,000 MB |
 
-rAthena is at its limit with 1,000 players in one place; Rudolf uses more cores and stays
+rAthena is at its limit with 1,000 players in one place; Rusthena uses more cores and stays
 quick. It answers faster in every case. **It needs more memory**, since every worker has its
 own copy of the rules' state, and with spread players a little more CPU in total. Heavy
 fighting has not been compared yet.
 
 ## 7. Staying up to date
 
-- `rudolf import` compares three versions of each file: rAthena's old one (by the checksums in
+- `rusthena import` compares three versions of each file: rAthena's old one (by the checksums in
   `rules/files.txt`), ours, and rAthena's new one. Files only rAthena changed are replaced.
   Files changed here are kept, and reported if rAthena changed them too.
 - The new version is loaded in both modes before anything is replaced. `--back` undoes it.
 - The report lists new and changed items, monsters and skills, and functions the rules call
   that Rust has to provide and does not.
-- `rudolf keep` does the same for an upgrade of Rudolf itself.
+- `rusthena keep` does the same for an upgrade of Rusthena itself.
 
 - Packets are described in definition files by client date, so supporting a new
   client is mostly data plus handlers for new features.
@@ -196,6 +196,6 @@ fighting has not been compared yet.
 - Play with the real client first: all windows, every job, a siege.
 - Passwords cross the network unencrypted, because the client sends them that way.
 - There are no metrics; the log is all there is.
-- Not finished: battleground queue, shop
+- Not finished: most @commands and `groups.yml`, battleground queue, shop
   catalog across maps, walls made by scripts, expelling a guild member who stands in a
   castle on another map.

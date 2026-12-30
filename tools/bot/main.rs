@@ -1,5 +1,5 @@
 //! Load test: many players walk around while we measure how fast the server
-//! answers. Works with RudolfEmu and rAthena, so both can be compared.
+//! answers. Works with Rusthena and rAthena, so both can be compared.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use clap::Parser;
-use rudolf_bot::{Player, id_of};
-use rudolf_protocol::Pos;
+use rusthena_bot::{Player, id_of};
+use rusthena_protocol::Pos;
 use tokio::sync::{Barrier, Semaphore};
 use tokio::task::JoinSet;
 

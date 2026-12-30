@@ -3,8 +3,8 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use rudolf_map::{Record, Stack};
-use rudolf_script::{Scope, Value, Vars};
+use rusthena_map::{Record, Stack};
+use rusthena_script::{Scope, Value, Vars};
 use serde_json::{Value as Json, json};
 
 use super::people::{Hero, checked, numbers, orphans, rule_name, rule_text, stack};

@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, anyhow, ensure};
 use clap::ValueEnum;
-use rudolf_data::Ruleset;
-use rudolf_plugins::Grants;
+use rusthena_data::Ruleset;
+use rusthena_plugins::Grants;
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ValueEnum)]
@@ -113,7 +113,7 @@ impl Default for Start {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            name: "RudolfEmu".into(),
+            name: "Rusthena".into(),
             mode: Mode::Renewal,
             database: "memory".into(),
             data: ".".into(),
@@ -138,7 +138,7 @@ impl Default for Config {
 }
 
 /// Replaces `database`, so that the password need not be in a file.
-pub const DATABASE_VARIABLE: &str = "RUDOLF_DATABASE";
+pub const DATABASE_VARIABLE: &str = "RUSTHENA_DATABASE";
 
 /// The database from the environment, if there is one.
 pub fn database_variable() -> Option<String> {
@@ -148,7 +148,7 @@ pub fn database_variable() -> Option<String> {
 impl Config {
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         let text = std::fs::read_to_string(path)
-            .with_context(|| format!("reading {} (`rudolf setup` creates it)", path.display()))?;
+            .with_context(|| format!("reading {} (`rusthena setup` creates it)", path.display()))?;
         let mut config = Self::parse(&text).with_context(|| path.display().to_string())?;
         if let Some(url) = database_variable() {
             config.database = url;

@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
-use rudolf_protocol::frame::LengthTable;
-use rudolf_protocol::{Bytes, BytesMut};
+use rusthena_protocol::frame::LengthTable;
+use rusthena_protocol::{Bytes, BytesMut};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};

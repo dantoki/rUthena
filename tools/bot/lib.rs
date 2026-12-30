@@ -1,14 +1,14 @@
-//! A minimal game client for tests. It works with RudolfEmu and with rAthena.
+//! A minimal game client for tests. It works with Rusthena and with rAthena.
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use anyhow::{Context, bail, ensure};
-use rudolf_protocol::client::pin_keys;
-use rudolf_protocol::frame::{Length, LengthTable};
-use rudolf_protocol::pos::encode_pos;
-use rudolf_protocol::wire::{Reader, Writer};
-use rudolf_protocol::{Bytes, BytesMut, NAME_LEN, Pos};
+use rusthena_protocol::client::pin_keys;
+use rusthena_protocol::frame::{Length, LengthTable};
+use rusthena_protocol::pos::encode_pos;
+use rusthena_protocol::wire::{Reader, Writer};
+use rusthena_protocol::{Bytes, BytesMut, NAME_LEN, Pos};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 

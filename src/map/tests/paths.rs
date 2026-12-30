@@ -3,9 +3,9 @@
 
 use std::path::Path;
 
-use rudolf_map::cells::load_caches;
-use rudolf_map::path::PathFinder;
-use rudolf_protocol::Pos;
+use rusthena_map::cells::load_caches;
+use rusthena_map::path::PathFinder;
+use rusthena_protocol::Pos;
 
 #[test]
 fn paths_match_rathena() {

@@ -1,6 +1,6 @@
 //! Plays on a complete server over real sockets.
 //!
-//! Uses the in-memory database, or a real one when `RUDOLF_TEST_DATABASE` is
+//! Uses the in-memory database, or a real one when `RUSTHENA_TEST_DATABASE` is
 //! set to an empty MariaDB database.
 
 use std::net::{Ipv4Addr, SocketAddr};
@@ -9,17 +9,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use rudolf_bot::{
+use rusthena_bot::{
     Connection, Player, character_count, create_character, enter_characters, enter_world, id_of, login, map_ticket,
     open_characters, press_pin,
 };
-use rudolf_map::{Changes, Record, Saved, Skill};
-use rudolf_plugins::Grants;
-use rudolf_protocol::Pos;
-use rudolf_protocol::wire::Writer;
-use rudolf_server::config::{Config, Mode, Start};
-use rudolf_server::db::Db;
-use rudolf_server::{Server, password};
+use rusthena_map::{Changes, Record, Saved, Skill};
+use rusthena_plugins::Grants;
+use rusthena_protocol::Pos;
+use rusthena_protocol::wire::Writer;
+use rusthena_server::config::{Config, Mode, Start};
+use rusthena_server::db::Db;
+use rusthena_server::{Server, password};
 
 const PASSWORD: &str = "secret1";
 
@@ -55,13 +55,13 @@ fn config(plugins: Grants) -> Config {
 
 async fn game_with(accounts: usize, plugins: &[&str]) -> Game {
     // What the example config shows for the plugin.
-    let example = include_str!("../../../conf/rudolf.example.toml");
+    let example = include_str!("../../../conf/rusthena.example.toml");
     let grant = |name: &&str| example.lines().find_map(|l| l.strip_prefix("# ").filter(|l| l.starts_with(name)));
     let plugins = plugins.iter().map(|name| grant(name).unwrap()).collect::<Vec<_>>().join("\n");
     let allowed: Config = toml::from_str(&format!("[plugins]\n{plugins}")).unwrap();
     static TAG: AtomicU32 = AtomicU32::new(0);
     let tag = std::process::id() % 100_000 * 100 + TAG.fetch_add(1, Ordering::Relaxed);
-    let database = std::env::var("RUDOLF_TEST_DATABASE").unwrap_or_else(|_| "memory".into());
+    let database = std::env::var("RUSTHENA_TEST_DATABASE").unwrap_or_else(|_| "memory".into());
     // The first one creates the tables, so they take turns.
     static OPENING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let turn = OPENING.lock().await;

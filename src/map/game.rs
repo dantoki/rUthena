@@ -4,8 +4,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use rudolf_data::GameData;
-use rudolf_script::Vars;
+use rusthena_data::GameData;
+use rusthena_script::Vars;
 
 use crate::dungeon::Dungeons;
 use crate::npc::{Npc, Npcs};

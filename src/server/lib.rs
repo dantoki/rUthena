@@ -1,22 +1,22 @@
-//! RudolfEmu: login, character and map servers in one program.
+//! Rusthena: login, character and map servers in one program.
 
 mod clif;
 
-pub use rudolf_common::{Ports, config, db, password};
-pub use rudolf_import as import;
-pub use rudolf_migrate as migrate;
+pub use rusthena_common::{Ports, config, db, password};
+pub use rusthena_import as import;
+pub use rusthena_migrate as migrate;
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, anyhow, ensure};
-use rudolf_data::{Extra, GameData, Source};
-use rudolf_map::{Changes, LeaveReason, Loader, Rates, Saved, Stored, World, WorldEvent, cells};
-use rudolf_plugins::PluginSet;
-use rudolf_protocol::frame::LengthTable;
-use rudolf_protocol::server;
-use rudolf_script::Vars;
+use rusthena_data::{Extra, GameData, Source};
+use rusthena_map::{Changes, LeaveReason, Loader, Rates, Saved, Stored, World, WorldEvent, cells};
+use rusthena_plugins::PluginSet;
+use rusthena_protocol::frame::LengthTable;
+use rusthena_protocol::server;
+use rusthena_script::Vars;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::task::JoinHandle;
@@ -24,9 +24,9 @@ use tracing::{debug, error, info, warn};
 
 use config::Config;
 use db::Db;
-use rudolf_common::net::{self, Limits, LoginGuard};
-use rudolf_common::sessions::Sessions;
-use rudolf_common::{Peer, Shared, now};
+use rusthena_common::net::{self, Limits, LoginGuard};
+use rusthena_common::sessions::Sessions;
+use rusthena_common::{Peer, Shared, now};
 
 pub struct Server {
     pub ports: Ports,
@@ -48,17 +48,17 @@ impl Server {
         let (mode, folder) = (config.mode, config.data.clone());
         import::finish(&folder)?;
         let (plugin_folder, grants) = (config.plugin_folder.clone(), config.plugins.clone());
-        let found = rudolf_plugins::discover(&plugin_folder, &grants)?;
+        let found = rusthena_plugins::discover(&plugin_folder, &grants)?;
         let extras = found.into_iter().map(|p| Extra { folder: p.folder, commands: p.manifest.script_commands });
         let extras = extras.collect();
-        let loader: Loader = Box::new(move || PluginSet::load(rudolf_plugins::discover(&plugin_folder, &grants)?));
+        let loader: Loader = Box::new(move || PluginSet::load(rusthena_plugins::discover(&plugin_folder, &grants)?));
         let r = config.rates;
         let rates = Rates { base_exp: r.base_exp, job_exp: r.job_exp, drop: r.drop, death_penalty: r.death_penalty };
         let load = move || {
             let source = Source::new(mode.into(), &folder).with_extras(extras);
             // The rules take the longest, so the rest is read meanwhile.
             std::thread::scope(|threads| {
-                let rules = threads.spawn(|| rudolf_map::rules::load(&source, &source.names()?, rates));
+                let rules = threads.spawn(|| rusthena_map::rules::load(&source, &source.names()?, rates));
                 let maps = cells::load_caches(&source.map_caches())?;
                 let data = GameData::load(&source)?;
                 anyhow::Ok((maps, data, rules.join().map_err(|_| anyhow!("reading the rules failed"))??))
@@ -78,7 +78,7 @@ impl Server {
         let (events_tx, events) = unbounded_channel();
         let vars = db.server_vars().await?;
         let stored = Stored { vars: vars.clone(), records: db.records().await?, people: db.everyone().await? };
-        let traders = rudolf_map::autotraders(&stored.records);
+        let traders = rusthena_map::autotraders(&stored.records);
         let start = move || World::start(maps, data, Some(rules), rates, stored, workers, loader, events_tx);
         // Compiles plugins, which takes a moment.
         let world = tokio::task::spawn_blocking(start).await??;
@@ -118,7 +118,7 @@ impl Server {
         .map(|(listener, service, lengths)| {
             tokio::spawn(accept(listener, service, Arc::new(lengths), limits.clone(), shared.clone()))
         });
-        let web = tokio::spawn(accept_web(web, limits, rudolf_web::Web::new(shared.clone())));
+        let web = tokio::spawn(accept_web(web, limits, rusthena_web::Web::new(shared.clone())));
         let listeners = listeners.into_iter().chain([web]).collect();
         info!("ready on ports {}, {}, {} and {}", ports.login, ports.character, ports.map, ports.web);
         Ok(Self { ports, db, world, listeners, saver })
@@ -141,7 +141,7 @@ impl Server {
     }
 }
 
-async fn accept_web(listener: TcpListener, limits: Arc<Limits>, web: Arc<rudolf_web::Web>) {
+async fn accept_web(listener: TcpListener, limits: Arc<Limits>, web: Arc<rusthena_web::Web>) {
     loop {
         let Ok((stream, remote)) = listener.accept().await else {
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -188,8 +188,8 @@ async fn accept(
             let (rx, tx) = net::split(stream, lengths);
             let peer = Peer { remote, local };
             let result = match service {
-                Service::Login => rudolf_login::login(&shared, rx, tx, peer).await,
-                Service::Character => rudolf_char::character(&shared, rx, tx, peer).await,
+                Service::Login => rusthena_login::login(&shared, rx, tx, peer).await,
+                Service::Character => rusthena_char::character(&shared, rx, tx, peer).await,
                 Service::Map => clif::map(&shared, rx, tx, peer).await,
             };
             if let Err(e) = result {

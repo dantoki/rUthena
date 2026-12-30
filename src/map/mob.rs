@@ -5,11 +5,11 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use rand::RngExt;
-use rudolf_data::{Mob, Ruleset, mobs::mode};
-use rudolf_plugins::Hook;
-use rudolf_protocol::play::{self, MobView};
-use rudolf_protocol::server::{self, Look, Vanish};
-use rudolf_protocol::{Bytes, Pos};
+use rusthena_data::{Mob, Ruleset, mobs::mode};
+use rusthena_plugins::Hook;
+use rusthena_protocol::play::{self, MobView};
+use rusthena_protocol::server::{self, Look, Vanish};
+use rusthena_protocol::{Bytes, Pos};
 
 use crate::battle::Fighter;
 use crate::map::{Floor, Map, SIGHT, distance, sees};
@@ -321,7 +321,7 @@ impl Map {
         let mut asked = HashSet::new();
         seen.retain(|(.., guild)| asked.insert(*guild));
         let mut enemies = seen.into_iter().filter(|(_, player, ..)| {
-            let player = rudolf_cpp::Value::Int((*player).into());
+            let player = rusthena_cpp::Value::Int((*player).into());
             !self.has_rules() || self.unit_rule("host_guards_against", id, &[player]).int().unwrap_or(0) != 0
         });
         enemies.next().map(|(_, player, pos, _)| (player, pos))
@@ -372,7 +372,7 @@ impl Map {
                 m.attack_ready = now + u64::from(m.fighter.attack_delay);
                 m.move_ready = now + u64::from(m.fighter.attack_motion);
                 if self.has_rules() {
-                    self.unit_rule("host_attack_mob", id, &[rudolf_cpp::Value::Int(target.into())]);
+                    self.unit_rule("host_attack_mob", id, &[rusthena_cpp::Value::Int(target.into())]);
                 } else {
                     self.swing(id, target, now);
                 }

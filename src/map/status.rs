@@ -2,11 +2,11 @@
 
 use std::sync::{Arc, LazyLock};
 
-use rudolf_data::jobs::{Form, base_job};
-use rudolf_data::{GameData, Item, ItemType, Jobs, Mob, Ruleset, mobs::mode};
-use rudolf_protocol::server::Derived;
-use rudolf_script::vm::Args;
-use rudolf_script::{Flow, Host, Program, Symbol, Thread, Value, VarRef};
+use rusthena_data::jobs::{Form, base_job};
+use rusthena_data::{GameData, Item, ItemType, Jobs, Mob, Ruleset, mobs::mode};
+use rusthena_protocol::server::Derived;
+use rusthena_script::vm::Args;
+use rusthena_script::{Flow, Host, Program, Symbol, Thread, Value, VarRef};
 use tracing::debug;
 
 use crate::battle::{Against, ELEMENTS, Fighter, RACES, finish};
@@ -203,7 +203,7 @@ pub(crate) fn character_param(data: &GameData, saved: &Saved, id: u32) -> Option
 
 impl Host for Wearer<'_> {
     fn get(&mut self, var: VarRef) -> Result<Value, String> {
-        use rudolf_script::Scope;
+        use rusthena_script::Scope;
         Ok(match var.scope {
             Scope::Param => Value::Int(character_param(self.data, self.saved, var.frame).unwrap_or(0)),
             Scope::Character => self.saved.vars.get(var),

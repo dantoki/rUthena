@@ -5,10 +5,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Context, ensure};
-use rudolf_map::{Changes, Person, Quest, QuestState, Record, Saved, Skill, Stack};
-use rudolf_protocol::Pos;
-use rudolf_protocol::server::Character;
-use rudolf_script::{Value, VarRef, Vars};
+use rusthena_map::{Changes, Person, Quest, QuestState, Record, Saved, Skill, Stack};
+use rusthena_protocol::Pos;
+use rusthena_protocol::server::Character;
+use rusthena_script::{Value, VarRef, Vars};
 use serde_json::Value as Json;
 use sqlx::mysql::{MySqlConnection, MySqlPool, MySqlPoolOptions, MySqlRow};
 use sqlx::{MySql, QueryBuilder, Row};
@@ -107,13 +107,13 @@ impl Db {
     pub async fn claim(&self) -> anyhow::Result<Claim> {
         async fn lock(connection: &mut MySqlConnection) -> sqlx::Result<bool> {
             // The database ends the lock together with the connection.
-            let query = sqlx::query("SELECT GET_LOCK(CONCAT('rudolf-', MD5(DATABASE())), 10) <=> 1 AS mine");
+            let query = sqlx::query("SELECT GET_LOCK(CONCAT('rusthena-', MD5(DATABASE())), 10) <=> 1 AS mine");
             query.fetch_one(connection).await?.try_get("mine")
         }
         let Self::MariaDb(pool) = self else { return Ok(Claim(None)) };
         let pool = pool.clone();
         let mut connection = pool.acquire().await?.detach();
-        ensure!(lock(&mut connection).await?, "another Rudolf server is using this database; stop it first");
+        ensure!(lock(&mut connection).await?, "another Rusthena server is using this database; stop it first");
         let task = tokio::spawn(async move {
             loop {
                 tokio::time::sleep(Duration::from_secs(30)).await;
@@ -124,7 +124,7 @@ impl Db {
                 let Ok(new) = pool.acquire().await else { continue };
                 connection = new.detach();
                 if let Ok(false) = lock(&mut connection).await {
-                    error!("another Rudolf server started to use this database; stop one of them now");
+                    error!("another Rusthena server started to use this database; stop one of them now");
                 }
             }
         });

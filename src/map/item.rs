@@ -1,9 +1,9 @@
 //! What players do with items: pick up, drop, use, wear, buy and sell.
 
-use rudolf_data::{GameData, Item, ItemType};
-use rudolf_plugins::Hook;
-use rudolf_protocol::play::{self, Bought, Equip, Offer, PickUp};
-use rudolf_script::file::{ShopKind, Ware};
+use rusthena_data::{GameData, Item, ItemType};
+use rusthena_plugins::Hook;
+use rusthena_protocol::play::{self, Bought, Equip, Offer, PickUp};
+use rusthena_script::file::{ShopKind, Ware};
 
 use crate::map::{Floor, Map, distance, sees};
 use crate::npc::Kind;
@@ -86,7 +86,7 @@ impl Map {
         // Whoever picks it up may be saved first, and then both would have it
         // after a crash.
         if self.has_rules() {
-            self.unit_rule("chrif_save", id, &[rudolf_cpp::Value::Int(0)]);
+            self.unit_rule("chrif_save", id, &[rusthena_cpp::Value::Int(0)]);
         }
     }
 

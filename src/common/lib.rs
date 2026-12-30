@@ -11,7 +11,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rudolf_map::WorldHandle;
+use rusthena_map::WorldHandle;
 
 use config::Config;
 use db::Db;

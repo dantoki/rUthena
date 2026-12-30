@@ -40,7 +40,7 @@ debug = false
 debug = "line-tables-only"
 
 # Reading a million lines of tables and scripts takes long without this.
-[profile.dev.package.rudolf-data]
+[profile.dev.package.rusthena-data]
 opt-level = 2
 
 # Compiles the plugins when the server starts.
@@ -50,18 +50,18 @@ opt-level = 2
 [profile.dev.package.regalloc2]
 opt-level = 2
 
-[profile.dev.package.rudolf-cpp]
+[profile.dev.package.rusthena-cpp]
 opt-level = 2
 
 # The rules run inside of it.
-[profile.dev.package.rudolf-map]
+[profile.dev.package.rusthena-map]
 opt-level = 1
 
-[profile.dev.package.rudolf-script]
+[profile.dev.package.rusthena-script]
 opt-level = 2
 
 # Compares thousands of files.
-[profile.dev.package.rudolf-import]
+[profile.dev.package.rusthena-import]
 opt-level = 2
 
 [profile.dev.package.md-5]

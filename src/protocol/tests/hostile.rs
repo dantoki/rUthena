@@ -1,8 +1,8 @@
 //! Client data is untrusted: nothing a client sends may panic the parser.
 
-use rudolf_protocol::frame::{FrameError, LengthTable};
-use rudolf_protocol::pos::{decode_move, decode_pos, encode_move, encode_pos};
-use rudolf_protocol::{BytesMut, Pos, client};
+use rusthena_protocol::frame::{FrameError, LengthTable};
+use rusthena_protocol::pos::{decode_move, decode_pos, encode_move, encode_pos};
+use rusthena_protocol::{BytesMut, Pos, client};
 
 /// Small deterministic generator, so a failure can be repeated.
 struct Rng(u64);

@@ -1,4 +1,4 @@
-//! `rudolf setup` and `rudolf check`.
+//! `rusthena setup` and `rusthena check`.
 
 use std::net::Ipv4Addr;
 use std::path::Path;
@@ -6,15 +6,15 @@ use std::time::Duration;
 
 use anyhow::{Context, anyhow, bail, ensure};
 use clap::{Args, ValueEnum};
-use rudolf_server::Server;
-use rudolf_server::config::{Config, DATABASE_VARIABLE, Mode, database_variable};
-use rudolf_server::db::Db;
+use rusthena_server::Server;
+use rusthena_server::config::{Config, DATABASE_VARIABLE, Mode, database_variable};
+use rusthena_server::db::Db;
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlDatabaseError};
 use sqlx::{ConnectOptions, Connection, Row};
 
 use crate::terminal;
 
-const EXAMPLE: &str = include_str!("../../conf/rudolf.example.toml");
+const EXAMPLE: &str = include_str!("../../conf/rusthena.example.toml");
 
 #[derive(Args)]
 pub struct Answers {
@@ -41,7 +41,7 @@ pub async fn run(path: &Path, answers: Answers) -> anyhow::Result<()> {
     let ask = |question, default: &str| {
         if interactive { terminal::ask(question, default) } else { Ok(default.to_owned()) }
     };
-    let name = answers.name.map_or_else(|| ask("Server name", "RudolfEmu"), Ok)?;
+    let name = answers.name.map_or_else(|| ask("Server name", "Rusthena"), Ok)?;
     ensure!((1..=20).contains(&name.len()), "the client shows names of 1 to 20 characters");
     let mode = match answers.mode {
         Some(mode) => mode,
@@ -74,7 +74,7 @@ pub async fn run(path: &Path, answers: Answers) -> anyhow::Result<()> {
         println!("The database is not in it: {DATABASE_VARIABLE} must be set whenever the server starts.");
     }
     if database != "memory" {
-        println!("Next: `rudolf add-account NAME`, `rudolf game-master NAME`, then `rudolf` to start.");
+        println!("Next: `rusthena add-account NAME`, `rusthena game-master NAME`, then `rusthena` to start.");
     }
     Ok(())
 }
@@ -84,8 +84,8 @@ fn ask_database(mode: Mode) -> anyhow::Result<String> {
     if host == "memory" {
         return Ok(host);
     }
-    let database = terminal::ask("Database name", if mode == Mode::Renewal { "rudolf" } else { "rudolf_pre" })?;
-    let user = terminal::ask("Database user", "rudolf")?;
+    let database = terminal::ask("Database name", if mode == Mode::Renewal { "rusthena" } else { "rusthena_pre" })?;
+    let user = terminal::ask("Database user", "rusthena")?;
     let password = terminal::secret("Database password")?;
     Ok(format!("mysql://{}:{}@{host}/{}", escape(&user), escape(&password), escape(&database)))
 }

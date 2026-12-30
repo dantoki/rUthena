@@ -4,11 +4,11 @@
 use std::future::Future;
 use std::task::{Context, Waker};
 
-use rudolf_cpp::Value;
-use rudolf_data::Ruleset;
-use rudolf_protocol::Bytes;
-use rudolf_protocol::Pos;
-use rudolf_protocol::client::MapRequest;
+use rusthena_cpp::Value;
+use rusthena_data::Ruleset;
+use rusthena_protocol::Bytes;
+use rusthena_protocol::Pos;
+use rusthena_protocol::client::MapRequest;
 
 use super::realm::{Database, Packet, Realm};
 use super::tests::{MAP, Scene, TOWN, game, on_map_thread};
@@ -86,7 +86,7 @@ impl Realm {
         let scene = self.scene_of(id);
         let scene = &mut self.scenes[scene];
         let game = scene.map.game.clone();
-        let program = rudolf_script::compile::compile("test", text, 1, &game.data.names).unwrap();
+        let program = rusthena_script::compile::compile("test", text, 1, &game.data.names).unwrap();
         let running = Running::new(program.into(), 0, game.npcs.system());
         scene.map.run_script(Some(id), running, scene.now);
         self.settle();

@@ -4,9 +4,9 @@
 
 use chrono::{Datelike, Local, Timelike};
 use rand::RngExt;
-use rudolf_cpp::{Error, Host, Node, Obj, Place, Program, Result, State, Value};
-use rudolf_protocol::Pos;
-use rudolf_script::{Symbol, Value as Script};
+use rusthena_cpp::{Error, Host, Node, Obj, Place, Program, Result, State, Value};
+use rusthena_protocol::Pos;
+use rusthena_script::{Symbol, Value as Script};
 
 use super::AUTOTRADE;
 use super::engine::{NO_TIMER, Thing};
@@ -182,7 +182,7 @@ impl Map {
     /// false for targets that only the rules can work out.
     fn deliver(&mut self, program: &Program, bytes: Vec<u8>, unit: Option<Obj>, target: i64) -> bool {
         let name = |wanted: &str| program.constant(wanted) == Some(target);
-        let packet: rudolf_protocol::Bytes = bytes.into();
+        let packet: rusthena_protocol::Bytes = bytes.into();
         let id = unit.map_or(0, |u| self.id_of(u));
         if name("SELF") {
             if let Some(player) = self.players.get(&id) {
@@ -214,7 +214,7 @@ impl Map {
     fn deliver_to_group(
         &mut self,
         program: &Program,
-        packet: &rudolf_protocol::Bytes,
+        packet: &rusthena_protocol::Bytes,
         id: u32,
         unit: Option<Obj>,
         target: i64,
@@ -269,7 +269,7 @@ impl Map {
         let Some(program) = self.rule_script(script) else { return };
         let game = self.game.clone();
         let npc = game.npcs.system();
-        let mut thread = rudolf_script::Thread::new(program, 0);
+        let mut thread = rusthena_script::Thread::new(program, 0);
         let now = self.clock;
         let player = Some(player).filter(|id| self.players.contains_key(id));
         let mut host = ScriptHost { map: self, now, player, npc, wait: Wait::Nothing, dialogue: false };
@@ -306,7 +306,7 @@ impl Map {
             let value = self.read_var(uid, player);
             match &value {
                 Script::Str(text) => {
-                    let text = program.new_text(self, rudolf_cpp::text_of(text.as_bytes()));
+                    let text = program.new_text(self, rusthena_cpp::text_of(text.as_bytes()));
                     self.set(place, "str", text);
                     self.set(entry, "type", kind("C_STR"));
                 }
@@ -424,7 +424,7 @@ impl Host for Map {
             ScriptNumber => Value::Int(self.resolve(program, args)?.as_int()),
             ScriptText => {
                 let value = self.resolve(program, args)?;
-                let text = program.new_text(self, rudolf_cpp::text_of(value.as_text().as_bytes()));
+                let text = program.new_text(self, rusthena_cpp::text_of(value.as_text().as_bytes()));
                 let (entry, kind) = (object(args, 1)?, program.constant("C_STR").unwrap_or(0));
                 self.set(entry, "type", Value::Int(kind));
                 if let Some(place) = self.part(entry, "u") {
@@ -449,7 +449,7 @@ impl Host for Map {
             ReadPlayerText => {
                 let player = self.player_of(args[0]);
                 let value = self.read_var(int(1)?, player);
-                program.new_text(self, rudolf_cpp::text_of(value.as_text().as_bytes()))
+                program.new_text(self, rusthena_cpp::text_of(value.as_text().as_bytes()))
             }
             WritePlayerVariable => {
                 let (player, value) = (self.player_of(args[0]), self.script_value(args[2]));
@@ -459,7 +459,7 @@ impl Host for Map {
             ReadServerNumber => Value::Int(self.read_var(int(0)?, None).as_int()),
             ReadServerText => {
                 let value = self.read_var(int(0)?, None);
-                program.new_text(self, rudolf_cpp::text_of(value.as_text().as_bytes()))
+                program.new_text(self, rusthena_cpp::text_of(value.as_text().as_bytes()))
             }
             WriteServerVariable => {
                 let value = self.script_value(args[1]);
@@ -571,7 +571,7 @@ impl Host for Map {
             }
             NpcNear => {
                 let (at, range) =
-                    (rudolf_protocol::Pos::new(int(0)? as u16, int(1)? as u16), int(2)?.clamp(0, 64) as u16);
+                    (rusthena_protocol::Pos::new(int(0)? as u16, int(1)? as u16), int(2)?.clamp(0, 64) as u16);
                 let near =
                     |s: &crate::talk::Standing| s.npc.sprite.is_some() && crate::map::distance(s.pos, at) <= range;
                 self.npcs.values().any(near).into()
@@ -1199,12 +1199,12 @@ impl Host for Map {
             }
             DropRate => {
                 let rate = program.call(self, "mob_getdroprate", args)?.int()?;
-                if !self.plugins.has(rudolf_plugins::Hook::BeforeDrop) {
+                if !self.plugins.has(rusthena_plugins::Hook::BeforeDrop) {
                     return Ok(Value::Int(rate));
                 }
                 // The rules do not say here which item it is about.
                 let who = args[0].obj().ok().map_or(0, |unit| self.id_of(unit));
-                Value::Int(self.adjust(rudolf_plugins::Hook::BeforeDrop, &[who, 0, 0], rate as u32).into())
+                Value::Int(self.adjust(rusthena_plugins::Hook::BeforeDrop, &[who, 0, 0], rate as u32).into())
             }
             ChangeMap => {
                 let unit = object(args, 0)?;
@@ -1292,7 +1292,7 @@ impl Host for Map {
             }
 
             Strike => {
-                use rudolf_plugins::Hook::BeforeDamage;
+                use rusthena_plugins::Hook::BeforeDamage;
                 let result = program.call(self, "battle_calc_attack", args)?;
                 if self.plugins.has(BeforeDamage)
                     && let (Ok(result), Ok(from), Ok(to)) = (result.obj(), object(args, 1), object(args, 2))

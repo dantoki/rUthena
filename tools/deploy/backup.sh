@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # backup.sh [--docker] FOLDER [DAYS]
-# Saves the database of conf/rudolf.toml in the current folder, and deletes
+# Saves the database of conf/rusthena.toml in the current folder, and deletes
 # backups older than DAYS (14). --docker: of the compose.yaml there instead.
 set -euo pipefail
 umask 077
@@ -11,16 +11,16 @@ folder=${1:?usage: backup.sh [--docker] FOLDER [DAYS]}
 days=${2:-14}
 
 if [[ -n $docker ]]; then
-    database=rudolf
+    database=rusthena
     # shellcheck disable=SC2016 # these variables are the container's
     dump() {
         docker compose exec -T database sh -c \
             'MYSQL_PWD=$MARIADB_PASSWORD exec mariadb-dump --single-transaction -u "$MARIADB_USER" "$MARIADB_DATABASE"'
     }
 else
-    url=${RUDOLF_DATABASE:-$(sed -nE "s/^database *= *[\"']([^\"']*)[\"'].*/\1/p" conf/rudolf.toml)}
+    url=${RUSTHENA_DATABASE:-$(sed -nE "s/^database *= *[\"']([^\"']*)[\"'].*/\1/p" conf/rusthena.toml)}
     [[ $url =~ ^(mysql|mariadb)://([^:@]*)(:([^@]*))?@([^:/]+)(:([0-9]+))?/([^?]+)(\?(.*))?$ ]] ||
-        { echo "conf/rudolf.toml names no database to back up" >&2; exit 1; }
+        { echo "conf/rusthena.toml names no database to back up" >&2; exit 1; }
     part=("${BASH_REMATCH[@]}")
     plain() { printf '%b' "${1//%/\\x}"; }
     MYSQL_PWD=$(plain "${part[4]}")

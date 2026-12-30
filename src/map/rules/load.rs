@@ -4,11 +4,11 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use anyhow::Context;
-use rudolf_cpp::{Error, Host, Node, Obj, Options, Place, Program, Result, State, Value};
-use rudolf_data::items::LazyScript;
-use rudolf_data::yaml::Node as Yaml;
-use rudolf_data::{Ruleset, Source};
-use rudolf_script::{Names, Symbol};
+use rusthena_cpp::{Error, Host, Node, Obj, Options, Place, Program, Result, State, Value};
+use rusthena_data::items::LazyScript;
+use rusthena_data::yaml::Node as Yaml;
+use rusthena_data::{Ruleset, Source};
+use rusthena_script::{Names, Symbol};
 use tracing::{debug, info, warn};
 
 use super::Rules;
@@ -227,7 +227,7 @@ pub fn load(source: &Source, names: &Names, rates: Rates) -> anyhow::Result<Rule
     let start = std::time::Instant::now();
     let mut files = Vec::new();
     let mut add = |file: String| -> anyhow::Result<()> {
-        let missing = "the rules are missing; run `rudolf import` again";
+        let missing = "the rules are missing; run `rusthena import` again";
         let mut text = source.read(&file).context(missing)?;
         for name in INSIDE {
             let line = format!("#include \"{name}\"");
@@ -306,7 +306,7 @@ fn load_hub(
     maps: &HashMap<String, u16>,
 ) -> anyhow::Result<Program> {
     let read = |file: String| {
-        let mut text = source.read(&file).context("the rules are missing; run `rudolf import` again")?;
+        let mut text = source.read(&file).context("the rules are missing; run `rusthena import` again")?;
         mend(&file, &mut text)?;
         anyhow::Ok((file, text))
     };
@@ -737,7 +737,7 @@ impl Host for Loader<'_> {
                     "off" | "no" | "non" | "nein" => 0,
                     number => match number.strip_prefix("0x") {
                         Some(hex) => i64::from_str_radix(hex, 16).unwrap_or(0),
-                        None => rudolf_script::value::parse_int(number),
+                        None => rusthena_script::value::parse_int(number),
                     },
                 }))
             }

@@ -9,7 +9,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-rudolf-plugin = { path = "../../sdk" }
+rusthena-plugin = { path = "../../sdk" }
 
 [profile.release]
 opt-level = "s"

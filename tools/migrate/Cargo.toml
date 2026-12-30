@@ -1,5 +1,5 @@
 [package]
-name = "rudolf-migrate"
+name = "rusthena-migrate"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,13 +13,13 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
-rudolf-common = { path = "../../src/common" }
-rudolf-data = { path = "../../src/data" }
-rudolf-map = { path = "../../src/map" }
-rudolf-plugins = { path = "../../src/plugins" }
-rudolf-protocol = { path = "../../src/protocol" }
-rudolf-script = { path = "../../src/script" }
-rudolf-import = { path = "../import" }
+rusthena-common = { path = "../../src/common" }
+rusthena-data = { path = "../../src/data" }
+rusthena-map = { path = "../../src/map" }
+rusthena-plugins = { path = "../../src/plugins" }
+rusthena-protocol = { path = "../../src/protocol" }
+rusthena-script = { path = "../../src/script" }
+rusthena-import = { path = "../import" }
 serde_json = "1"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "mysql", "migrate", "macros"] }
 tokio.workspace = true

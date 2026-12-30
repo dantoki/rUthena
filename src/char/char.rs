@@ -3,15 +3,15 @@
 use std::sync::Arc;
 
 use anyhow::{Context, bail};
-use rudolf_common::config::StartItem;
-use rudolf_common::db::{Taken, novice};
-use rudolf_common::net::{PacketReader, PacketWriter, advertised_ip};
-use rudolf_common::sessions::Keys;
-use rudolf_common::{FIRST_PACKET, IDLE, Peer, Shared, now, password};
-use rudolf_map::{Person, Saved, Stack};
-use rudolf_protocol::Pos;
-use rudolf_protocol::client::{self, CharRequest, NewCharacter, Ticket, pin_digits};
-use rudolf_protocol::server::{self, Character, CreateError, Pin, ban, delete, reserve};
+use rusthena_common::config::StartItem;
+use rusthena_common::db::{Taken, novice};
+use rusthena_common::net::{PacketReader, PacketWriter, advertised_ip};
+use rusthena_common::sessions::Keys;
+use rusthena_common::{FIRST_PACKET, IDLE, Peer, Shared, now, password};
+use rusthena_map::{Person, Saved, Stack};
+use rusthena_protocol::Pos;
+use rusthena_protocol::client::{self, CharRequest, NewCharacter, Ticket, pin_digits};
+use rusthena_protocol::server::{self, Character, CreateError, Pin, ban, delete, reserve};
 use tracing::{debug, info};
 
 /// Wrong PINs in a row before the account is kept out for a while.
@@ -294,7 +294,7 @@ mod tests {
 
     #[test]
     fn character_names() {
-        for good in ["Rudolf", "Two Words", "abc1", "TwentyThreeCharactersAb"] {
+        for good in ["Rusthena", "Two Words", "abc1", "TwentyThreeCharactersAb"] {
             assert!(valid_name(good.as_bytes()), "{good}");
         }
         for bad in ["", "abc", " lead", "trail ", "two  spaces", "semi;colon", "new\nline", "TwentyFourCharactersAbcd"]

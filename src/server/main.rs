@@ -7,9 +7,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, bail, ensure};
 use clap::{Parser, Subcommand};
-use rudolf_server::config::Config;
-use rudolf_server::db::{Account, Db};
-use rudolf_server::{Server, import, migrate, password};
+use rusthena_server::config::Config;
+use rusthena_server::db::{Account, Db};
+use rusthena_server::{Server, import, migrate, password};
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 
@@ -18,13 +18,13 @@ use tracing_subscriber::EnvFilter;
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-/// What `rudolf migrate` leaves behind.
+/// What `rusthena migrate` leaves behind.
 const REPORT: &str = "migrate-report.txt";
 
 #[derive(Parser)]
-#[command(version, about = "Ragnarok Online server")]
+#[command(name = "rusthena", version, about = "Ragnarok Online server")]
 struct Cli {
-    #[arg(long, default_value = "conf/rudolf.toml", global = true)]
+    #[arg(long, default_value = "conf/rusthena.toml", global = true)]
     config: PathBuf,
     #[command(subcommand)]
     command: Option<Task>,

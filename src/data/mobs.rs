@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use rudolf_script::Names;
+use rusthena_script::Names;
 use tracing::warn;
 
 use crate::Source;

@@ -1,16 +1,16 @@
 # backup.ps1 [-Folder backups] [-Days 14]
-# Saves the database of conf\rudolf.toml next to this script, and deletes backups
+# Saves the database of conf\rusthena.toml next to this script, and deletes backups
 # older than that many days.
 param([string]$Folder = "$PSScriptRoot\backups", [int]$Days = 14)
 $ErrorActionPreference = 'Stop'
 
-$url = $env:RUDOLF_DATABASE
+$url = $env:RUSTHENA_DATABASE
 if (-not $url) {
-    $line = Select-String -Path "$PSScriptRoot\conf\rudolf.toml" -Pattern '^database *= *["''](.*?)["'']' | Select-Object -First 1
+    $line = Select-String -Path "$PSScriptRoot\conf\rusthena.toml" -Pattern '^database *= *["''](.*?)["'']' | Select-Object -First 1
     if ($line) { $url = $line.Matches[0].Groups[1].Value }
 }
 if ($url -notmatch '^(mysql|mariadb)://(?<user>[^:@]*)(:(?<password>[^@]*))?@(?<host>[^:/]+)(:(?<port>\d+))?/(?<name>[^?]+)') {
-    throw 'conf\rudolf.toml names no database to back up'
+    throw 'conf\rusthena.toml names no database to back up'
 }
 $server = $Matches.host
 $port = if ($Matches.port) { $Matches.port } else { 3306 }

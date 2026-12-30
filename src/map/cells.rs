@@ -6,7 +6,7 @@ use std::path::Path;
 
 use anyhow::{Context, bail, ensure};
 use flate2::read::ZlibDecoder;
-use rudolf_protocol::Pos;
+use rusthena_protocol::Pos;
 
 #[derive(Debug, Clone)]
 pub struct Cells {

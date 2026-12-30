@@ -1,11 +1,11 @@
 //! Login: checks name and password and sends the client on to character
 //! selection.
 
-use rudolf_common::net::{PacketReader, PacketWriter, advertised_ip};
-use rudolf_common::{FIRST_PACKET, Peer, Shared, date, now, password};
-use rudolf_protocol::Bytes;
-use rudolf_protocol::client::{self, LoginRequest};
-use rudolf_protocol::server::{self, WorldEntry, ban, refuse};
+use rusthena_common::net::{PacketReader, PacketWriter, advertised_ip};
+use rusthena_common::{FIRST_PACKET, Peer, Shared, date, now, password};
+use rusthena_protocol::Bytes;
+use rusthena_protocol::client::{self, LoginRequest};
+use rusthena_protocol::server::{self, WorldEntry, ban, refuse};
 use tracing::info;
 
 pub async fn login(shared: &Shared, mut rx: PacketReader, mut tx: PacketWriter, peer: Peer) -> anyhow::Result<()> {

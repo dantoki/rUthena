@@ -8,9 +8,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Context, bail};
-use rudolf_data::{GameData, Ruleset, Source};
-use rudolf_map::rules::update::{self, Survey};
-use rudolf_map::{Rates, cells};
+use rusthena_data::{GameData, Ruleset, Source};
+use rusthena_map::rules::update::{self, Survey};
+use rusthena_map::{Rates, cells};
 
 use super::{Conflict, MODES, PARTS, commit_of, files, joined as finished, made_here};
 
@@ -76,13 +76,13 @@ impl Mode {
         cells::load_caches(&source.map_caches())?;
         let data = GameData::load(source)?;
         let mut problems: BTreeSet<String> = data.npcs.problems.iter().cloned().collect();
-        let (rules, warnings) = warnings(|| rudolf_map::rules::load(source, &data.names, Rates::default()));
+        let (rules, warnings) = warnings(|| rusthena_map::rules::load(source, &data.names, Rates::default()));
         let rules = rules.context("reading the rules")?;
         problems.extend(warnings.lines().map(|l| l.trim().to_owned()).filter(|l| !l.is_empty()));
 
         let table = |(_, table, name): (&str, &str, &str)| {
             let entries = source.by_id(table)?.into_iter();
-            let entry = |(id, node): (u32, rudolf_data::yaml::Node)| {
+            let entry = |(id, node): (u32, rusthena_data::yaml::Node)| {
                 (id, (node.text(name).unwrap_or_default().to_owned(), hash(format!("{node:?}").as_bytes())))
             };
             anyhow::Ok(entries.map(entry).collect())

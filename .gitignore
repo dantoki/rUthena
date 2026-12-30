@@ -4,7 +4,7 @@
 /dist
 /plugins/*/target
 /update
-/conf/rudolf.toml
+/conf/rusthena.toml
 /sdk/target
 /update
 /target

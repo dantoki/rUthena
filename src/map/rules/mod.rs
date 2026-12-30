@@ -3,9 +3,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use rudolf_cpp::{Program, Value};
-use rudolf_data::items::LazyScript;
-use rudolf_script::Symbol;
+use rusthena_cpp::{Program, Value};
+use rusthena_data::items::LazyScript;
+use rusthena_script::Symbol;
 
 mod bridge;
 mod castles;

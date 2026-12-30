@@ -1,9 +1,9 @@
 //! Where the map and the rules meet: walking, monsters, death and requests.
 
-use rudolf_cpp::{Node, Obj, Value};
-use rudolf_plugins::Hook;
-use rudolf_protocol::Pos;
-use rudolf_protocol::{play, server};
+use rusthena_cpp::{Node, Obj, Value};
+use rusthena_plugins::Hook;
+use rusthena_protocol::Pos;
+use rusthena_protocol::{play, server};
 
 use crate::map::{Effect, Floor, Map, step_time};
 use crate::path::PathFinder;

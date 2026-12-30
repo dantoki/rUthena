@@ -1,191 +1,174 @@
-# RudolfEmu
+# Rusthena
 
-A Ragnarok Online server in Rust for Linux and Windows, for the client dated
-**2025-07-16**. It plays rAthena's data, NPC scripts and rules, in Renewal or
-pre-Renewal, and is built around threads, transactions and sandboxed plugins.
+**A Ragnarok Online server written in Rust.** It runs rAthena's data, NPC scripts and
+game rules on a new, multithreaded core, for Linux and Windows.
 
-- **Coming from rAthena?** [Where is what](doc/where-is-what.md) lists where each file went.
-- [Design](doc/design.md) explains how it works and how it compares.
+`Client 2025-07-16` · `Renewal and pre-Renewal` · `MariaDB` · `GPL-3.0`
 
-**Tested only with a test client so far, not yet with a real game client.** Try it with
-friends before you open it to players.
+> [!WARNING]
+> **Not yet tested with a real game client.** The automated tests use a test client that
+> sends the same packets. Try it with friends before you open it to players.
 
-| Works | Known gaps |
-|---|---|
-| Accounts, PIN codes, bans, character deletion | |
-| Fighting, skills and status effects, by rAthena's own rules | Not every skill was tried |
-| Equipment, refining, cards, storage, mail | |
-| Trade, vending, buying stores, auto-trade, NPC and cash shops | Catalog of shops on other maps; the Sale tab of the cash shop |
-| Parties, guilds, friends, clans, chat channels | Guild storage stays closed in pre-Renewal, as in rAthena with this client |
-| Castles, monster skills, pets, homunculi, mercenaries, elementals | Battleground queue |
-| Quests, achievements, instances | A script that needs something missing stops with a message in the log |
+[Quick start](#quick-start) ·
+[Features](#features) ·
+[Compared with rAthena](#compared-with-rathena) ·
+[Customize](#customize) ·
+[Running a server](doc/server.md) ·
+[Where rAthena's files are](doc/where-is-what.md)
 
-## Try it
+## Why Rusthena
 
-Needs [Rust](https://rustup.rs).
+- **Uses all your cores.** Maps are spread over several threads, so a crowd on one map
+  leaves the others room.
+- **Familiar.** `conf`, `db` and `npc` have the same files in the same places as in rAthena.
+- **No recompiling.** Switch between Renewal and pre-Renewal with one line. Change a table,
+  a script or even a damage formula, and restart.
+- **Mods as plugins.** They run in a sandbox, need permission for what they do, and the
+  same file works on Linux and Windows.
+- **Built against exploits.** The server's own code is memory-safe Rust. Trades, mail and
+  shops are saved completely or not at all, and passwords are stored as Argon2 hashes.
+- **Easy to update.** One command takes over a newer rAthena, including fixes to its C++
+  rules, and keeps your changes.
+
+## Quick start
+
+You need [Git](https://git-scm.com) and [Rust](https://rustup.rs). No database is needed to try it.
 
 ```
+git clone https://github.com/dantoki/rUthena
+cd rUthena
 cargo run --release -- setup --database memory
 cargo run --release
 ```
 
-This starts without a database and creates the accounts `test1` and `test2`
-with the password `test`. `test1` is a game master; type `@help` in the game. Point your client's
-`clientinfo.xml` at the server's address, port 6900.
+The first build takes a few minutes. The server is up when it says
+`ready on ports 6900, 6121, 5121 and 8888`.
 
-## Run a server
+1. Point your client's `clientinfo.xml` at the server's address, port `6900`.
+2. Log in as `test1` or `test2`, password `test`.
+3. `test1` is a game master: type `@help` in the game.
 
-Pick one of the three ways below. All need the ports 6900, 6121, 5121 and 8888 open for
-players (TCP). The last one is for guild emblems and settings; your client must know its
-address, `http://SERVER:8888`. The database must not be reachable from the internet.
+Everything is forgotten when this server stops. For one that keeps its players, see
+[Running a server](doc/server.md): Docker, a Linux service or Windows.
 
-Rates and what new characters start with are in `conf/rudolf.toml`. Restart after a change.
-Renewal and pre-Renewal need separate databases.
+## Features
 
-### Docker, on Linux
-
-1. Copy `.env.example` to `.env` and set a password in it.
-2. Copy `conf/rudolf.example.toml` to `conf/rudolf.toml`. Leave `database` as it is; the
-   password from `.env` is used.
-3. `docker compose up -d`
-
-The server uses the network of the machine directly, so that it sees the players'
-real addresses. Docker on Windows cannot do that well; use the Windows way there.
-
-Commands from this page run as `docker compose exec rudolf rudolf add-account NAME`.
-The log: `docker compose logs -f rudolf`.
-
-### Linux service
-
-Needs systemd and MariaDB (`apt install mariadb-server`).
-
-1. Make the archive with `tools/deploy/package.sh`, on the same or an older Linux
-   version than the server's. It ends up in `dist`.
-2. Unpack it on the server, for example in `/root`, and run `sudo bash install.sh`.
-
-This creates the database, a config with a random password, the user `rudolf`, and
-the service, and starts it. To use another database or mode, give the options of
-`rudolf setup`, for example:
-
-```
-sudo bash install.sh --mode pre-renewal --database mysql://user:password@host/name
-```
-
-The server is in `/opt/rudolf`. Run commands from this page there, as root:
-`cd /opt/rudolf`, then `./rudolf add-account NAME`. The log: `journalctl -fu rudolf`.
-
-### Windows
-
-Needs [MariaDB](https://mariadb.org/download/).
-
-1. Make the archive with `powershell -ExecutionPolicy Bypass -File tools\deploy\package.ps1`.
-   It ends up in `dist`. Unpack it on the server.
-2. In that folder, run `.\rudolf setup`. It asks for the database, and says what
-   to do if there is none yet.
-3. `.\rudolf` starts the server. Stop it with Ctrl+C, which saves everyone first.
-
-To start it when you log in, put a shortcut to `rudolf.exe` into the folder that
-Win+R, `shell:startup` opens.
-
-## Accounts
-
-| Command | |
+| Area | What works |
 |---|---|
-| `rudolf add-account NAME` | Asks for a password. `--birth-date YYMMDD` is what the client asks for when a character is deleted; without it, 000000 |
-| `rudolf game-master NAME` | Allows @commands; `--remove` takes it back |
-| `rudolf ban NAME` | For good, or with `--hours 24` |
-| `rudolf unban NAME` | |
-| `rudolf password NAME` | Asks for a new password |
-| `rudolf reset-pin NAME` | The player chooses a new PIN |
+| **Accounts** | PIN codes, bans, several characters, delayed deletion |
+| **Fighting** | Skills, status effects and formulas, by rAthena's own rules |
+| **Items** | Equipment, cards, refining, random options, storage, cart, mail |
+| **Trade** | Player trades, vending, buying stores, `@autotrade`, NPC and cash shops |
+| **Groups** | Parties, guilds, clans, friends, chat channels, guild emblems |
+| **War of Emperium** | Castles, guardians, sieges |
+| **Companions** | Pets, homunculi, mercenaries, elementals |
+| **Content** | rAthena's NPC scripts, quests, achievements, instances |
 
-These count from the next login. A player who is in the game stays in it.
+**Not there yet**
 
-## Move from rAthena
+- Most of rAthena's @commands, such as `@go` and `@kick`, and the permissions of `groups.yml`.
+  `@help` lists those that work.
+- Battleground queue, walls made by scripts, and NPC chat rooms.
+- The shop catalog across maps, and the Sale tab of the cash shop.
+- Expelling a guild member who is standing in a castle on another map.
 
-`rudolf migrate mysql://USER:PASSWORD@HOST/DATABASE` takes over accounts, characters,
-items, guilds, emblems and all else from rAthena's database. That one is only read.
+Not every skill and script has been tried. If a script needs something that is missing, it
+stops with a message in the log.
 
-1. Make a backup, and stop rAthena. Rudolf must not run either.
-2. Give Rudolf a new, empty database, and set `mode` in `conf/rudolf.toml` to what rAthena used.
-3. Run the command. With `-` instead of the address it reads the address from the input,
-   which hides the password from other users of the machine. If rAthena crashed, characters
-   may still count as online; `--ignore-online` goes on anyway.
-4. Read the report. `migrate-report.txt` has every name, and what was not taken over.
+## Compared with rAthena
 
-Players keep their passwords and PINs, also if rAthena stored passwords as MD5. If
-something goes wrong, nothing is taken over, and the command can run again.
+rAthena is the better choice today for a server that has to work for real players now.
+Rusthena is for those who want more room for crowds, easier changes and safer saving, and who
+can help to test it.
 
-## Upgrade
+| | rAthena | Rusthena | Better |
+|---|---|---|---|
+| **Proven with real clients** | For many years, on many servers | Not yet | rAthena |
+| **Completeness** | Everything | [Some gaps](#features) | rAthena |
+| **@commands** | About 300, with permissions per group | About 30, for game masters only | rAthena |
+| **Client versions** | Many | 2025-07-16 only | rAthena |
+| **Community and guides** | Large | None yet | rAthena |
+| **Changes while running** | Scripts, tables and settings can be reloaded | Plugin code only; the rest needs a restart of about 6 seconds | rAthena |
+| **Memory** | 540 to 750 MB | About 1 GB | rAthena |
+| **CPU, players spread out** | 53% of a core | 63 to 72% of a core | rAthena |
+| **CPU, big crowds** | At its limit with one core | Uses several cores | Rusthena |
+| **Answer time** | | Shorter in every case measured | Rusthena |
+| **Renewal or pre-Renewal** | Chosen when compiling | One line in the config | Rusthena |
+| **Changing a formula** | Compile again | Edit and restart | Rusthena |
+| **Mods** | Changes to the source code | Plugins in a sandbox | Rusthena |
+| **Updating** | Merge the source code by hand | One command, keeps your changes | Rusthena |
+| **Memory bugs** | Possible, as in any C++ program | Largely ruled out by Rust | Rusthena |
+| **Trades and vending** | Each player is saved separately | Both players are saved together or not at all | Rusthena |
+| **Passwords** | Plain text by default, or MD5 | Argon2 | Rusthena |
+| **Game rules** | The original | The same files, read from `rules` | Even |
+| **Heavy fighting** | Compiled, so probably faster | Interpreted; **not measured yet** | Open |
 
-`rudolf check` loads everything as for a start, but opens no game ports and does not
-change the database. It can run next to the live server, and says what is wrong.
+### Performance
 
-The server updates its database tables when it starts. An older version does not
-start with them any more, so going back needs the backup from before.
+Time to answer a player, on the same PC. Renewal, all monsters and NPCs loaded, simulated
+players walking around.
 
-- **Docker:** back up, and unpack the new version into a new folder with your `.env`. There,
-  `docker compose build` and take over your changes:
-  `docker run --rm --user "$(id -u)" -v "$PWD:/rudolf" -v /path/to/old:/old:ro rudolf rudolf keep /old`.
-  Copy your plugins, then `docker compose run --rm rudolf rudolf check` and `docker compose up -d`.
-- **Linux service:** unpack the new archive and run `sudo bash install.sh`. It checks the
-  new version, stops the old one, makes a backup and starts the new one. If the check
-  fails, the old one just keeps running. The previous version stays in `/opt/rudolf.old`.
-- **Windows:** unpack the new archive into a new folder and run
-  `powershell -ExecutionPolicy Bypass -File upgrade.ps1 -From C:\path\to\old` there. It takes
-  over your changes, checks them, and says what to do next.
+| Players | | rAthena | Rusthena |
+|---|---|---|---|
+| **1,000, spread out** | typical | 0.69 ms | **0.37 ms** |
+| | slowest 1% | 15.7 ms | **1.1 ms** |
+| **400 in one place** | typical | 7.4 ms | **6.7 ms** |
+| | slowest 1% | 24 ms | **13 ms** |
+| **1,000 in one place** | typical | 48 ms | **9–11 ms** |
+| | slowest 1% | 466 ms | **24–28 ms** |
 
-Your config, your plugins and every file you changed in `conf`, `db`, `npc` and `rules` are
-kept. Where the new version changed the same file, yours stays and the command names it.
+Results from 30 December 2026, one or two runs per case, so small differences mean little.
+Players only walked: a siege may look different. [The design](doc/design.md#6-performance)
+has CPU and memory for each case.
 
-## Backups
+## Customize
 
-The scripts save the whole database while the server runs, and delete backups older
-than 14 days. Copy the backups to another machine as well.
-
-- **Docker**, in the folder of `compose.yaml`: `tools/deploy/backup.sh --docker backups 14`
-- **Linux service**, every night at 5, as a line in `/etc/cron.d/rudolf`:
-  `0 5 * * * root cd /opt/rudolf && ./backup.sh /var/backups/rudolf 14`
-- **Windows**: `powershell -ExecutionPolicy Bypass -File backup.ps1 -Days 14`, with the Task Scheduler.
-
-To restore, stop the server and load the backup into an **empty** database:
-
-```
-zcat backup.sql.gz | sudo mariadb rudolf
-zcat backup.sql.gz | docker compose exec -T database sh -c 'mariadb -urudolf -p"$MARIADB_PASSWORD" rudolf'
-```
-
-On Windows: `mariadb -u rudolf -p rudolf`, then `source backup.sql`.
-
-## Plugins
-
-Mods go into [plugins](plugins/README.md) and are enabled in `conf/rudolf.toml`. They
-run in a sandbox and need no rebuild. [lucky-drops](plugins/lucky-drops) is a sample.
-
-## Change the game
-
-As in rAthena: edit, then restart. No build is needed.
+Edit, then restart. `rusthena check` tells you what is wrong before you do.
 
 | To change | Edit |
 |---|---|
+| Rates, ports, Renewal or pre-Renewal, start map and items | `conf/rusthena.toml` |
+| Battle settings | `conf/import/battle_conf.txt` |
 | Items, monsters, skills and other tables | The file of that name in `db/import`: only your own entries |
 | NPCs | A script in `npc/custom`, with a line in `npc/scripts_custom.conf` |
-| Battle settings | `conf/import/battle_conf.txt` |
 | Your own maps | `map_cache.dat` (from rAthena's `mapcache` tool) and `map_index.txt` in `db/import` |
 | Formulas | rAthena's own C++ in `rules`, for example `rules/map/battle.cpp` |
 
-`rudolf check` says what is wrong before you restart.
+> [!NOTE]
+> Exp rates, normal drop rates and the death penalty come from `conf/rusthena.toml`. The same
+> settings in `conf/battle` have no effect.
 
-## Update from rAthena
+### Plugins
+
+Plugins add commands, change drops or damage, and bring their own tables and NPCs.
+[Install or write one](plugins/README.md), starting from the sample
+[lucky-drops](plugins/lucky-drops).
+
+### Update from rAthena
 
 ```
 git clone https://github.com/rathena/rathena
-rudolf import path/to/rathena
+rusthena import path/to/rathena
 ```
 
-This takes over rAthena's newest tables, scripts and rules, including fixes in its C++. Your
-changes stay. Everything is checked first, and nothing is touched if that fails.
-`update/last-import.md` tells what is new, and which files both you and rAthena changed;
-rAthena's version of those is in `update/theirs`. `rudolf import --back` undoes it.
+Everything is checked first, and nothing is touched if that fails. Files you changed stay as
+they are. `update/last-import.md` tells what is new and what to look at, and
+`rusthena import --back` undoes the update.
+
+## Commands
+
+From the source code, write `cargo run --release --` instead of `rusthena`.
+
+| Command | |
+|---|---|
+| `rusthena` | Start the server; Ctrl+C saves everyone and stops it |
+| `rusthena setup` | Write the config |
+| `rusthena check` | Load everything and say what is wrong, without starting |
+| `rusthena add-account NAME` | Create an account; also `password`, `reset-pin`, `ban`, `unban` |
+| `rusthena game-master NAME` | Allow @commands |
+| `rusthena migrate ADDRESS` | Take over accounts, characters and guilds from an rAthena database |
+| `rusthena import FOLDER` | Update from rAthena |
+| `rusthena keep FOLDER` | Take over your changes when you upgrade Rusthena |
 
 ## Folders
 
@@ -193,23 +176,30 @@ rAthena's version of those is in `update/theirs`. `rudolf import --back` undoes 
 |---|---|
 | `conf`, `db`, `npc` | Settings, tables and scripts, as in rAthena |
 | `rules` | rAthena's C++ for fighting, skills, guilds and more, read at start |
-| `src` | The server: `login`, `char`, `map`, `web`, `common` as in rAthena, and more |
+| `src` | The server: `login`, `char`, `map`, `web` and `common` as in rAthena, and more |
 | `sql-files` | Database tables; the server creates and updates them itself |
 | `plugins`, `sdk` | Mods, and what they are written with |
 | `tools` | Import, migration, packages and backups, test client |
-| `doc` | Where is what, and the design |
+| `doc` | [Running a server](doc/server.md), [where is what](doc/where-is-what.md), [design](doc/design.md) |
 
-## Test
+## Development
 
 ```
 cargo test --workspace
+cargo clippy --workspace --all-targets
 ```
 
-Packets and walking paths are compared with recordings from a real rAthena
-server. To test against MariaDB as well, set `RUDOLF_TEST_DATABASE` to the URL
-of an **empty** database, as a user who may create databases (for the tests of `migrate`).
+Packets and walking paths are compared with recordings from a real rAthena server. To test
+against MariaDB as well, set `RUSTHENA_TEST_DATABASE` to the URL of an **empty** database, as
+a user who may create databases.
 
-## Licence
+Bug reports help most with what you did, the last lines of the log, and the mode (Renewal or
+pre-Renewal).
 
-GPL-3.0. Game data and parts of the logic come from
-[rAthena](https://github.com/rathena/rathena).
+## Licence and thanks
+
+[GPL-3.0](LICENSE). The game data, NPC scripts and rules come from
+[rAthena](https://github.com/rathena/rathena) and the many people who worked on it. The idea of
+plugins comes from [Hercules](https://github.com/HerculesWS/Hercules).
+
+Rusthena is not connected to Gravity, the maker of Ragnarok Online. It contains no game client.

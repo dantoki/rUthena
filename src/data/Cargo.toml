@@ -1,5 +1,5 @@
 [package]
-name = "rudolf-data"
+name = "rusthena-data"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,5 +13,5 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
-rudolf-script = { path = "../script" }
+rusthena-script = { path = "../script" }
 tracing.workspace = true

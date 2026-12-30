@@ -3,12 +3,12 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use rudolf_data::{GameData, Ruleset};
-use rudolf_map::cells::Cells;
-use rudolf_map::{ClientLink, LeaveReason, Outbox, Packets, Rates, Saved, World, WorldEvent, WorldHandle};
-use rudolf_protocol::client::MapRequest;
-use rudolf_protocol::server::Character;
-use rudolf_protocol::{Bytes, Pos};
+use rusthena_data::{GameData, Ruleset};
+use rusthena_map::cells::Cells;
+use rusthena_map::{ClientLink, LeaveReason, Outbox, Packets, Rates, Saved, World, WorldEvent, WorldHandle};
+use rusthena_protocol::client::MapRequest;
+use rusthena_protocol::server::Character;
+use rusthena_protocol::{Bytes, Pos};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 const VANISH: u16 = 0x0080;
@@ -87,7 +87,7 @@ fn world() -> (World, UnboundedReceiver<WorldEvent>) {
     let cells = HashMap::from([("a".to_owned(), open()), ("b".to_owned(), open())]);
     let mut data = GameData::empty(Ruleset::PreRenewal);
     let warp = "a,50,50,0\twarp\tgate\t1,1,b,20,20\n";
-    data.npcs.entries = rudolf_script::file::parse("test.txt", warp, &data.names).0;
+    data.npcs.entries = rusthena_script::file::parse("test.txt", warp, &data.names).0;
     let (tx, rx) = unbounded_channel();
     let world = World::start(
         cells,
@@ -96,7 +96,7 @@ fn world() -> (World, UnboundedReceiver<WorldEvent>) {
         Rates::default(),
         Default::default(),
         2,
-        Box::new(rudolf_plugins::PluginSet::empty),
+        Box::new(rusthena_plugins::PluginSet::empty),
         tx,
     )
     .unwrap();
@@ -104,7 +104,7 @@ fn world() -> (World, UnboundedReceiver<WorldEvent>) {
     (world, rx)
 }
 
-fn left(events: &mut UnboundedReceiver<WorldEvent>) -> Box<rudolf_map::Departure> {
+fn left(events: &mut UnboundedReceiver<WorldEvent>) -> Box<rusthena_map::Departure> {
     loop {
         if let WorldEvent::Left(d) = events.blocking_recv().unwrap() {
             return d;

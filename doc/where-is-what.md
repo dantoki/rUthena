@@ -7,11 +7,11 @@ places. Edit them there and restart; an update keeps your changes.
 
 | In rAthena | Here |
 |---|---|
-| `conf/login_athena.conf`, `char_athena.conf`, `map_athena.conf`, `inter_athena.conf` | One file, `conf/rudolf.toml` |
-| `conf/battle/*.conf` | The same. Rates and the experience lost by dying are in `conf/rudolf.toml` |
+| `conf/login_athena.conf`, `char_athena.conf`, `map_athena.conf`, `inter_athena.conf` | One file, `conf/rusthena.toml` |
+| `conf/battle/*.conf` | The same. Rates and the experience lost by dying are in `conf/rusthena.toml` |
 | `conf/import/battle_conf.txt` | The same; what is in there wins |
 | `conf/msg_conf/map_msg.conf` | The same |
-| `conf/groups.yml` | Not used. `rudolf game-master NAME` allows @commands |
+| `conf/groups.yml` | Not used. `rusthena game-master NAME` allows @commands |
 | `db/`, `db/re`, `db/pre-re` | The same |
 | `db/import/*.yml` | The same: your own entries, which add to the others or change them. |
 | `db/import/map_cache.dat`, `map_index.txt` | The same, for your own maps. Make the first with rAthena's `mapcache` tool |
@@ -50,14 +50,14 @@ server reads it when it starts, so a changed formula needs a restart, not a buil
 
 | Folder | Content |
 |---|---|
-| `src/server` | The program: start, stop, `rudolf setup` and `rudolf check` |
+| `src/server` | The program: start, stop, `rusthena setup` and `rusthena check` |
 | `src/common` | Config, database, connections, who is logged in |
 | `src/map/rules` | Joins `rules/` with the maps |
 | `src/cpp` | Runs the C++ in `rules/` |
 | `src/plugins`, `sdk` | Loads plugins; what plugins written in Rust use |
-| `tools/import` | `rudolf import`, `rudolf keep` |
-| `tools/migrate` | `rudolf migrate`, for rAthena databases |
+| `tools/import` | `rusthena import`, `rusthena keep` |
+| `tools/migrate` | `rusthena migrate`, for rAthena databases |
 | `tools/deploy` | Packages, installation, backups |
 | `tools/bot` | Test client and load test |
-| `rules/constants`, `rules/files.txt`, `rules/COMMIT` | Written by `rudolf import`; do not edit |
+| `rules/constants`, `rules/files.txt`, `rules/COMMIT` | Written by `rusthena import`; do not edit |
 | `update` | The last import: report, version before it, files to compare |

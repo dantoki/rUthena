@@ -1,6 +1,6 @@
 //! Reads every NPC file the server would load and reports what fails.
-use rudolf_script::compile::{Names, Op};
-use rudolf_script::file::{Entry, parse};
+use rusthena_script::compile::{Names, Op};
+use rusthena_script::file::{Entry, parse};
 use std::collections::{BTreeMap, HashSet};
 
 fn main() {
@@ -48,7 +48,7 @@ fn main() {
             }
         }
         println!("{mode}: {} files, {counts:?}, {errors} errors, {:?}", files.len(), started.elapsed());
-        let builtin: HashSet<_> = rudolf_script::builtins::names().map(|n| n.name()).collect();
+        let builtin: HashSet<_> = rusthena_script::builtins::names().map(|n| n.name()).collect();
         let mut uses: Vec<_> = uses.into_iter().filter(|(n, _)| !builtin.contains(n)).collect();
         uses.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
         println!(

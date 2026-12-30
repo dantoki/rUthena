@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
 use anyhow::{Context, ensure};
-use rudolf_common::Shared;
+use rusthena_common::Shared;
 use serde_json::{Value as Json, json};
 
 use super::Form;

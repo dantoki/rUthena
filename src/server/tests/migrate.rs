@@ -1,18 +1,18 @@
 //! Takes over a small rAthena database and plays on with it. Needs MariaDB:
-//! skipped unless `RUDOLF_TEST_DATABASE` is set. Its user has to be allowed to
+//! skipped unless `RUSTHENA_TEST_DATABASE` is set. Its user has to be allowed to
 //! create databases, as this one uses two of its own.
 
 use std::net::Ipv4Addr;
 use std::path::Path;
 use std::time::Duration;
 
-use rudolf_bot::{character_count, enter_characters, enter_world, login};
-use rudolf_map::QuestState;
-use rudolf_protocol::Pos;
-use rudolf_script::{Value, VarRef, Vars};
-use rudolf_server::config::{Config, Mode};
-use rudolf_server::db::{Db, WebKey};
-use rudolf_server::{Server, migrate, password};
+use rusthena_bot::{character_count, enter_characters, enter_world, login};
+use rusthena_map::QuestState;
+use rusthena_protocol::Pos;
+use rusthena_script::{Value, VarRef, Vars};
+use rusthena_server::config::{Config, Mode};
+use rusthena_server::db::{Db, WebKey};
+use rusthena_server::{Server, migrate, password};
 use serde_json::{Value as Json, json};
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection};
 use sqlx::{AssertSqlSafe, ConnectOptions, Row};
@@ -32,8 +32,8 @@ async fn run(db: &mut MySqlConnection, sql: String) {
 
 /// An rAthena database with this in it, and an empty one for us.
 async fn databases(test: &str, players: &str) -> Option<Databases> {
-    let Ok(url) = std::env::var("RUDOLF_TEST_DATABASE") else {
-        eprintln!("skipped: RUDOLF_TEST_DATABASE is not set");
+    let Ok(url) = std::env::var("RUSTHENA_TEST_DATABASE") else {
+        eprintln!("skipped: RUSTHENA_TEST_DATABASE is not set");
         return None;
     };
     let options: MySqlConnectOptions = url.parse().unwrap();
@@ -101,7 +101,7 @@ fn number(vars: &Vars, name: &str, index: u32) -> i64 {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_server_moves_to_rudolf() {
+async fn a_server_moves_to_rusthena() {
     let Some(mut databases) = databases("all", PLAYERS).await else { return };
     let before = databases.checksum(0).await;
     let config = databases.config();

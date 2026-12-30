@@ -2,8 +2,8 @@
 
 use std::path::Path;
 
-use rudolf_data::{Extra, GameData, ItemType, Ruleset, Source};
-use rudolf_script::file::Entry;
+use rusthena_data::{Extra, GameData, ItemType, Ruleset, Source};
+use rusthena_script::file::Entry;
 
 fn load(ruleset: Ruleset) -> GameData {
     let upstream = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -16,7 +16,7 @@ fn pre_renewal() {
     let poring = data.mobs.get(1002).unwrap();
     assert_eq!((poring.name.as_str(), poring.hp, poring.attack, poring.speed), ("Poring", 50, (7, 10), 400));
     assert_eq!((poring.element, poring.race, poring.size, poring.drops.len()), (1, 3, 1, 8));
-    assert!(poring.has(rudolf_data::mobs::mode::LOOTER) && !poring.has(rudolf_data::mobs::mode::AGGRESSIVE));
+    assert!(poring.has(rusthena_data::mobs::mode::LOOTER) && !poring.has(rusthena_data::mobs::mode::AGGRESSIVE));
     let novice = data.jobs.get(0);
     assert_eq!((novice.hp(1), novice.sp(1), novice.next_base_exp(1), novice.next_job_exp(10)), (40, 11, Some(9), None));
     assert_eq!((data.jobs.element_rate(3, 2, 1), data.jobs.element_rate(0, 8, 1)), (150, 25));

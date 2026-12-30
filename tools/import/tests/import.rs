@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use rudolf_import as import;
+use rusthena_import as import;
 
 fn copy(from: &Path, to: &Path) {
     fs::create_dir_all(to).unwrap();
@@ -27,7 +27,7 @@ fn edit(file: PathBuf, from: &str, to: &str) {
 #[test]
 fn an_update_is_checked_compared_and_can_be_undone() {
     let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let root = std::env::temp_dir().join(format!("rudolf-update-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("rusthena-update-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     let (rathena, target) = (root.join("rathena"), root.join("server"));
     // Our folders stand in for a checkout; only `src` has another name.

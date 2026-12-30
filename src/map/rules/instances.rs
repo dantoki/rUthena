@@ -5,9 +5,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use rudolf_data::{GameData, Ruleset, Source};
-use rudolf_protocol::client::MapRequest;
-use rudolf_protocol::{Bytes, Pos};
+use rusthena_data::{GameData, Ruleset, Source};
+use rusthena_protocol::client::MapRequest;
+use rusthena_protocol::{Bytes, Pos};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use super::realm::{Packet, Realm};
@@ -124,15 +124,15 @@ impl Server {
         assert!(skipped.is_empty(), "{skipped:#?}");
         let modes = ["IM_CHAR", "IM_PARTY", "IM_GUILD", "IM_CLAN"];
         let scripts = modes.map(|m| KEEPER.replace("%MODE%", m)).concat() + OWN;
-        let (own, errors) = rudolf_script::file::parse("own", &scripts, &data.names);
+        let (own, errors) = rusthena_script::file::parse("own", &scripts, &data.names);
         assert!(errors.is_empty(), "{errors:?}");
         data.npcs.entries.extend(own);
         // The orcs of the field would kill those who wait there.
-        data.npcs.entries.retain(|e| !matches!(e, rudolf_script::file::Entry::Monster { .. }));
+        data.npcs.entries.retain(|e| !matches!(e, rusthena_script::file::Entry::Monster { .. }));
         let mut all = load_caches(&Source::new(ruleset, &upstream).map_caches()).unwrap();
         let cells = MAPS.iter().map(|n| ((*n).to_owned(), all.remove(*n).unwrap())).collect();
         let (to_events, events) = unbounded_channel();
-        let loader = Box::new(|| rudolf_plugins::PluginSet::load(Vec::new()));
+        let loader = Box::new(|| rusthena_plugins::PluginSet::load(Vec::new()));
         let world =
             World::start(cells, data, Some(rules), Rates::default(), Stored::default(), 2, loader, to_events).unwrap();
         Self { world, events, clients: BTreeMap::new(), saved: HashMap::new(), connections: 0 }

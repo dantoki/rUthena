@@ -1,5 +1,5 @@
 [package]
-name = "rudolf-map"
+name = "rusthena-map"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -17,11 +17,11 @@ anyhow.workspace = true
 chrono = "0.4"
 flate2 = "1"
 rand = "0.10"
-rudolf-data = { path = "../data" }
-rudolf-plugins = { path = "../plugins" }
-rudolf-protocol = { path = "../protocol" }
-rudolf-cpp = { path = "../cpp" }
-rudolf-script = { path = "../script" }
+rusthena-data = { path = "../data" }
+rusthena-plugins = { path = "../plugins" }
+rusthena-protocol = { path = "../protocol" }
+rusthena-cpp = { path = "../cpp" }
+rusthena-script = { path = "../script" }
 tokio.workspace = true
 tracing.workspace = true
 wasmtime.workspace = true

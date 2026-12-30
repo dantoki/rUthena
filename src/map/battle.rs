@@ -2,7 +2,7 @@
 //! effects are not part of this yet.
 
 use rand::{Rng, RngExt};
-use rudolf_data::{Jobs, Ruleset};
+use rusthena_data::{Jobs, Ruleset};
 
 pub const RACES: usize = 12;
 pub const ELEMENTS: usize = 10;

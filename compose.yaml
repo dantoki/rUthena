@@ -1,13 +1,13 @@
-# See "Docker" in README.md.
-name: rudolf
+# See "Docker" in doc/server.md.
+name: rusthena
 
 services:
   database:
     image: mariadb:11.8
     restart: unless-stopped
     environment:
-      MARIADB_DATABASE: rudolf
-      MARIADB_USER: rudolf
+      MARIADB_DATABASE: rusthena
+      MARIADB_USER: rusthena
       MARIADB_PASSWORD: ${DATABASE_PASSWORD:?copy .env.example to .env and set DATABASE_PASSWORD}
       MARIADB_RANDOM_ROOT_PASSWORD: "1"
     volumes:
@@ -20,24 +20,24 @@ services:
       retries: 5
       start_period: 60s
 
-  rudolf:
+  rusthena:
     build: .
-    image: rudolf
+    image: rusthena
     restart: unless-stopped
     init: true
     # Players are sent to the address they connected to, and limits count per
     # address. Behind Docker's own network the server would see neither.
     network_mode: host
     environment:
-      RUDOLF_DATABASE: mysql://rudolf:${DATABASE_PASSWORD}@localhost/rudolf?socket=/run/mysqld/mysqld.sock
+      RUSTHENA_DATABASE: mysql://rusthena:${DATABASE_PASSWORD}@localhost/rusthena?socket=/run/mysqld/mysqld.sock
     volumes:
       - socket:/run/mysqld
       # Changes there need a restart, but no new build.
-      - ./conf:/rudolf/conf:ro
-      - ./db:/rudolf/db:ro
-      - ./npc:/rudolf/npc:ro
-      - ./rules:/rudolf/rules:ro
-      - ./plugins:/rudolf/plugins:ro
+      - ./conf:/rusthena/conf:ro
+      - ./db:/rusthena/db:ro
+      - ./npc:/rusthena/npc:ro
+      - ./rules:/rusthena/rules:ro
+      - ./plugins:/rusthena/plugins:ro
     depends_on:
       database:
         condition: service_healthy

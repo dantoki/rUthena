@@ -1,5 +1,5 @@
 [package]
-name = "rudolf-login"
+name = "rusthena-login"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -14,7 +14,7 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 rand = "0.10"
-rudolf-common = { path = "../common" }
-rudolf-protocol = { path = "../protocol" }
+rusthena-common = { path = "../common" }
+rusthena-protocol = { path = "../protocol" }
 tokio.workspace = true
 tracing.workspace = true

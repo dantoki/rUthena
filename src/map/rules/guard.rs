@@ -6,11 +6,11 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
-use rudolf_cpp::Value;
-use rudolf_data::{GameData, Ruleset, Source};
-use rudolf_protocol::client::MapRequest;
-use rudolf_protocol::server::Vanish;
-use rudolf_protocol::{Bytes, Pos};
+use rusthena_cpp::Value;
+use rusthena_data::{GameData, Ruleset, Source};
+use rusthena_protocol::client::MapRequest;
+use rusthena_protocol::server::Vanish;
+use rusthena_protocol::{Bytes, Pos};
 
 use super::Message;
 use super::realm::{Database, Packet, Realm};
@@ -56,7 +56,7 @@ fn land(ruleset: Ruleset) -> MutexGuard<'static, Option<Land>> {
     place.get_or_insert_with(|| {
         let upstream = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut data = GameData::load(&Source::new(ruleset, &upstream)).unwrap();
-        let (oracle, errors) = rudolf_script::file::parse("oracle", ORACLE, &data.names);
+        let (oracle, errors) = rusthena_script::file::parse("oracle", ORACLE, &data.names);
         assert!(errors.is_empty(), "{errors:?}");
         data.npcs.entries.extend(oracle);
         let mut cells = load_caches(&Source::new(ruleset, &upstream).map_caches()).unwrap();
@@ -105,7 +105,7 @@ impl Realm {
         let scene = self.scene_of(id);
         let scene = &mut self.scenes[scene];
         let game = scene.map.game.clone();
-        let program = rudolf_script::compile::compile("test", text, 1, &game.data.names).unwrap();
+        let program = rusthena_script::compile::compile("test", text, 1, &game.data.names).unwrap();
         let running = Running::new(program.into(), 0, game.npcs.system());
         scene.map.run_script(Some(id), running, scene.now);
         self.settle();

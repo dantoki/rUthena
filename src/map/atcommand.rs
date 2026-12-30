@@ -1,8 +1,8 @@
 //! Commands of game masters, typed into the chat as `@name`.
 
-use rudolf_cpp::Value;
-use rudolf_plugins::Who;
-use rudolf_protocol::{Pos, play};
+use rusthena_cpp::Value;
+use rusthena_plugins::Who;
+use rusthena_protocol::{Pos, play};
 
 use crate::map::{Effect, Map};
 use crate::mob::Wave;

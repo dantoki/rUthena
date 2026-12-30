@@ -1,7 +1,7 @@
-//! Write plugins for RudolfEmu in Rust.
+//! Write plugins for Rusthena in Rust.
 //!
 //! ```ignore
-//! rudolf_plugin::hooks! {
+//! rusthena_plugin::hooks! {
 //!     command => on_command,
 //!     before_drop => luckier,
 //! }
@@ -22,7 +22,7 @@
 //! - A call may take about ten milliseconds and 64 MB of memory.
 
 mod raw {
-    #[link(wasm_import_module = "rudolf")]
+    #[link(wasm_import_module = "rusthena")]
     unsafe extern "C" {
         pub fn log(at: *const u8, len: usize);
         pub safe fn random(low: i32, high: i32) -> i32;

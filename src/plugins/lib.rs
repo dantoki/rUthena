@@ -17,7 +17,7 @@ pub use rules::{FUNCTIONS, Hook, Permission};
 /// The plugin interface this server speaks.
 pub const API: u32 = 1;
 /// Imports of plugins come from this WebAssembly module.
-pub const NAMESPACE: &str = "rudolf";
+pub const NAMESPACE: &str = "rusthena";
 
 /// What the server owner allows, by plugin name. Others are not loaded.
 pub type Grants = BTreeMap<String, Vec<Permission>>;

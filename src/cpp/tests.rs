@@ -455,7 +455,7 @@ fn structs_survive_as_text() {
     let text = "struct item { int32 id; uint32 card[4]; }; struct bag { char name[24]; int32 zeny; item items[3]; item* best;
             std::unordered_map<int32, item> more; std::vector<item> list; std::unordered_map<std::string, int32> named; };
         bag old, fresh;
-        int32 f(int32 a) { strcpy(old.name, \"Rudolf\"); old.zeny = a; old.items[1].card[2] = 7; old.best = &old.items[1];
+        int32 f(int32 a) { strcpy(old.name, \"Poring\"); old.zeny = a; old.items[1].card[2] = 7; old.best = &old.items[1];
             old.more[5].id = 6; item i{}; i.id = 8; old.list.push_back(i); old.named[\"x\"] = 0; old.named[\"y\"] = 3; return 0; }
         int32 g(int32 a) { return fresh.zeny + fresh.items[1].card[2] * 100 + fresh.more[5].id * 1000 + fresh.list[0].id * 10000
             + (fresh.best == nullptr ? 100000 : 0) + strlen(fresh.name) * 1000000 + (fresh.named.size() * 10 + fresh.named[\"y\"]) * 10000000; }";

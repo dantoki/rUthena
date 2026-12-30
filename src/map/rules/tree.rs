@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
-use rudolf_cpp::{Node, Obj, Program, Result, Value};
+use rusthena_cpp::{Node, Obj, Program, Result, Value};
 
 use crate::map::Map;
 use crate::pc::Skill;

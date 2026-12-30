@@ -1,10 +1,10 @@
 //! What fights and status effects lead to, with the numbers players see.
 
-use rudolf_cpp::Value;
-use rudolf_data::Ruleset;
-use rudolf_protocol::Pos;
-use rudolf_protocol::client::MapRequest;
-use rudolf_protocol::server::{Character, Vanish};
+use rusthena_cpp::Value;
+use rusthena_data::Ruleset;
+use rusthena_protocol::Pos;
+use rusthena_protocol::client::MapRequest;
+use rusthena_protocol::server::{Character, Vanish};
 
 use super::tests::{MAP, SWORDMAN, Scene, TOWN, all, on_map_thread};
 use crate::pc::{Saved, Stack};

@@ -1,10 +1,10 @@
 //! NPC shops. rAthena's functions sell and buy; this makes the shops they ask
 //! for, once somebody uses one.
 
-use rudolf_cpp::{Obj, Value};
-use rudolf_protocol::client::MapRequest;
-use rudolf_protocol::server;
-use rudolf_script::file::ShopKind;
+use rusthena_cpp::{Obj, Value};
+use rusthena_protocol::client::MapRequest;
+use rusthena_protocol::server;
+use rusthena_script::file::ShopKind;
 
 use super::stocks::Goods;
 use crate::map::Map;

@@ -5,11 +5,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 
 use anyhow::Context;
-use rudolf_cpp::{Error, Host, Options, Program, Result, State, Value};
-use rudolf_data::{GameData, Ruleset, Source};
-use rudolf_script::Symbol;
-use rudolf_script::compile::Op;
-use rudolf_script::file::Entry;
+use rusthena_cpp::{Error, Host, Options, Program, Result, State, Value};
+use rusthena_data::{GameData, Ruleset, Source};
+use rusthena_script::Symbol;
+use rusthena_script::compile::Op;
+use rusthena_script::file::Entry;
 
 use super::load::{CLIENT, HEADERS, INSIDE};
 use super::{Rules, names};
@@ -108,7 +108,7 @@ pub struct Survey {
     pub missing: BTreeMap<String, BTreeSet<String>>,
     /// Functions that cannot be read, with the reason.
     pub unread: BTreeMap<String, String>,
-    /// The code of all functions, see [`rudolf_cpp::digest`].
+    /// The code of all functions, see [`rusthena_cpp::digest`].
     pub code: BTreeMap<String, BTreeMap<String, u64>>,
 }
 
@@ -135,7 +135,7 @@ pub fn survey(source: &Source, rules: &Rules) -> anyhow::Result<Survey> {
     // These are parts of others.
     files.extend(headers.into_iter().filter(|f| !INSIDE.iter().any(|i| f.ends_with(i))).chain(code));
     let files = files.into_iter().map(|f| read(source, f)).collect::<anyhow::Result<Vec<_>>>()?;
-    survey.code = rudolf_cpp::digest(&files, &defines(source.ruleset));
+    survey.code = rusthena_cpp::digest(&files, &defines(source.ruleset));
     Ok(survey)
 }
 
@@ -147,7 +147,7 @@ pub fn replaced() -> BTreeMap<String, &'static str> {
         ("hub.hpp", include_str!("hub.hpp")),
     ];
     let own = own.into_iter().flat_map(|(file, text)| {
-        let code = rudolf_cpp::digest(&[(file.to_owned(), text.to_owned())], &[]);
+        let code = rusthena_cpp::digest(&[(file.to_owned(), text.to_owned())], &[]);
         code.into_keys().map(move |name| (name, file))
     });
     names::all().into_iter().map(|name| (name.to_owned(), "Rust")).chain(own).collect()

@@ -9,9 +9,9 @@ use std::sync::{Arc, Mutex, TryLockError};
 
 use anyhow::{Context, ensure};
 use rand::RngExt;
-use rudolf_plugins::{Hook, NAMESPACE, PluginSet};
-use rudolf_protocol::{Pos, play};
-use rudolf_script::{Value, VarRef};
+use rusthena_plugins::{Hook, NAMESPACE, PluginSet};
+use rusthena_protocol::{Pos, play};
+use rusthena_script::{Value, VarRef};
 use tracing::{error, info, warn};
 use wasmtime::{Caller, Linker, Memory, Store, StoreLimits, StoreLimitsBuilder, Val};
 
@@ -83,7 +83,7 @@ pub(crate) fn check(set: &PluginSet, game: &Game) -> anyhow::Result<()> {
         ensure!(!crate::atcommand::COMMANDS.contains(&&*command.name), "@{} is a command of the server", command.name);
     }
     for name in set.script_commands() {
-        let known = crate::script::is_known(rudolf_script::Symbol::new(name));
+        let known = crate::script::is_known(rusthena_script::Symbol::new(name));
         ensure!(!known, "{name} is a script command of the server");
         ensure!(game.data.names.commands.contains(name), "the new script command {name} needs a restart");
     }

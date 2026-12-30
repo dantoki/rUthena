@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use rudolf_map::Outbox;
+use rusthena_map::Outbox;
 use tokio::sync::Notify;
 
 /// Time a client has to move on to the next server.

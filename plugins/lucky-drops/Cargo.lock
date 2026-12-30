@@ -6,9 +6,9 @@ version = 4
 name = "lucky-drops"
 version = "1.0.0"
 dependencies = [
- "rudolf-plugin",
+ "rusthena-plugin",
 ]
 
 [[package]]
-name = "rudolf-plugin"
+name = "rusthena-plugin"
 version = "1.0.0"

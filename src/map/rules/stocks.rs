@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use rudolf_script::file::{Shop, ShopKind};
+use rusthena_script::file::{Shop, ShopKind};
 use serde_json::{Value as Json, json};
 
 use crate::worker::Record;

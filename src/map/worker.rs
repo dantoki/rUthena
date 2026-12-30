@@ -9,12 +9,12 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use chrono::{Datelike, Local, Timelike};
-use rudolf_data::GameData;
-use rudolf_plugins::{Hook, PluginSet};
-use rudolf_protocol::Bytes;
-use rudolf_protocol::client::MapRequest;
-use rudolf_protocol::server::{self, Vanish};
-use rudolf_script::Vars;
+use rusthena_data::GameData;
+use rusthena_plugins::{Hook, PluginSet};
+use rusthena_protocol::Bytes;
+use rusthena_protocol::client::MapRequest;
+use rusthena_protocol::server::{self, Vanish};
+use rusthena_script::Vars;
 use tokio::sync::mpsc::UnboundedSender;
 use tracing::{error, info, warn};
 
@@ -435,7 +435,7 @@ impl Worker {
     fn use_plugins(&mut self, set: Arc<PluginSet>) {
         let now = Instant::now();
         if self.index == FIRST {
-            let timer = |(i, p): (usize, &rudolf_plugins::Plugin)| {
+            let timer = |(i, p): (usize, &rusthena_plugins::Plugin)| {
                 let every = Duration::from_millis(p.manifest.timer_ms.filter(|_| p.has(Hook::Timer))?);
                 Some((i, every, now + every))
             };
@@ -835,7 +835,7 @@ impl Worker {
         }
     }
 
-    fn warp(&mut self, account_id: u32, map: String, pos: rudolf_protocol::Pos) {
+    fn warp(&mut self, account_id: u32, map: String, pos: rusthena_protocol::Pos) {
         let Some(worker) = self.shared.game.map_info(&map, |m| m.worker) else {
             warn!("warp to unknown map {map}");
             return;

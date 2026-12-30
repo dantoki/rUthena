@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, ensure};
-use rudolf_script::Names;
+use rusthena_script::Names;
 use tracing::warn;
 use yaml::Node;
 

@@ -1,6 +1,6 @@
 //! Finds units near a cell without looking at the whole map.
 
-use rudolf_protocol::Pos;
+use rusthena_protocol::Pos;
 
 use crate::ids::IdMap;
 use crate::map::distance;
@@ -75,7 +75,7 @@ impl<T> Grid<T> {
 #[cfg(test)]
 mod tests {
     use super::Grid;
-    use rudolf_protocol::Pos;
+    use rusthena_protocol::Pos;
 
     #[test]
     fn finds_units_where_they_are_now() {

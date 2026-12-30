@@ -1,7 +1,7 @@
 *
 !Cargo.toml
 !Cargo.lock
-!conf/rudolf.example.toml
+!conf/rusthena.example.toml
 !sql-files
 !src
 !tools

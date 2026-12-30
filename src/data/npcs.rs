@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Context;
-use rudolf_script::file::{Entry, Place, Shop, ShopKind, parse};
-use rudolf_script::{Names, Program, Symbol};
+use rusthena_script::file::{Entry, Place, Shop, ShopKind, parse};
+use rusthena_script::{Names, Program, Symbol};
 use tracing::warn;
 
 use crate::{Ruleset, Source, read_text};

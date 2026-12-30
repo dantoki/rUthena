@@ -1,4 +1,4 @@
-//! `rudolf migrate`: takes over the database of an rAthena server. That one is
+//! `rusthena migrate`: takes over the database of an rAthena server. That one is
 //! only read. Ours must be empty, and gets everything or nothing.
 
 mod groups;
@@ -12,9 +12,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use anyhow::{Context, anyhow, bail, ensure};
-use rudolf_data::{Extra, GameData, Source as Data};
-use rudolf_map::{Record, Saved, cells};
-use rudolf_script::Vars;
+use rusthena_data::{Extra, GameData, Source as Data};
+use rusthena_map::{Record, Saved, cells};
+use rusthena_script::Vars;
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection};
 use sqlx::query_builder::Separated;
 use sqlx::{ConnectOptions, Connection, MySql, QueryBuilder};
@@ -22,10 +22,10 @@ use tracing::info;
 
 use groups::Groups;
 use people::{Account, Hero, NAME};
-use rudolf_common::config::Config;
-use rudolf_common::db::{self, Claim, Db};
-use rudolf_common::password;
-use rudolf_import as import;
+use rusthena_common::config::Config;
+use rusthena_common::db::{self, Claim, Db};
+use rusthena_common::password;
+use rusthena_import as import;
 use source::Source;
 use web::Web;
 
@@ -36,7 +36,7 @@ struct Known {
     slots: u8,
 }
 
-/// Parts of accounts and items that Rudolf has no place for. Too many have them
+/// Parts of accounts and items that Rusthena has no place for. Too many have them
 /// to name each owner.
 const NEVER: &str = "e-mail addresses, web logins, marks for favourite items and for the second set of equipment";
 
@@ -108,7 +108,7 @@ pub async fn run(config: &Config, from: &str, online: bool) -> anyhow::Result<Re
     let known = known(config).await?;
 
     info!("reading rAthena's database");
-    let now = rudolf_common::now();
+    let now = rusthena_common::now();
     let playing = source.all("char", "", "WHERE online <> 0").await?.len();
     ensure!(
         playing == 0 || online,
@@ -121,7 +121,7 @@ pub async fn run(config: &Config, from: &str, online: bool) -> anyhow::Result<Re
     let web = Web::read(&mut source).await?;
     let vars = groups::server_vars(&mut source, &mut report).await?;
     for (table, count) in source.left_over().await? {
-        report.lost("tables Rudolf has no use for", format!("{table} ({count} entries)"));
+        report.lost("tables Rusthena has no use for", format!("{table} ({count} entries)"));
     }
     for name in source.missing() {
         report.note("missing in this version of rAthena, so taken as empty", name);
@@ -180,7 +180,7 @@ async fn target(url: &str) -> anyhow::Result<(Db, Claim)> {
     connection.close().await?;
     ensure!(
         theirs == 0,
-        "`database` in the config is rAthena's own database. Rudolf needs one for itself; create an empty one"
+        "`database` in the config is rAthena's own database. Rusthena needs one for itself; create an empty one"
     );
     let db = Db::open(url).await?;
     let claim = db.claim().await?;
@@ -200,7 +200,7 @@ async fn target(url: &str) -> anyhow::Result<(Db, Claim)> {
 async fn known(config: &Config) -> anyhow::Result<Known> {
     let (mode, folder, slots) = (config.mode, config.data.clone(), config.character_slots);
     import::finish(&folder)?;
-    let plugins = rudolf_plugins::discover(&config.plugin_folder, &config.plugins)?;
+    let plugins = rusthena_plugins::discover(&config.plugin_folder, &config.plugins)?;
     let load = move || {
         let extras = plugins.into_iter().map(|p| Extra { folder: p.folder, commands: p.manifest.script_commands });
         let data = Data::new(mode.into(), &folder).with_extras(extras.collect());
@@ -374,7 +374,7 @@ async fn write_records(db: &mut MySqlConnection, records: &[Record]) -> anyhow::
 #[cfg(test)]
 mod tests {
     use super::{hash_password, other_name};
-    use rudolf_common::password::is_outdated;
+    use rusthena_common::password::is_outdated;
 
     #[test]
     fn made_up_names_fit() {

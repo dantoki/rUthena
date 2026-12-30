@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use anyhow::{Context, anyhow, bail, ensure};
 use md5::{Digest, Md5};
-use rudolf_data::{Ruleset, Source};
-use rudolf_map::rules::update;
+use rusthena_data::{Ruleset, Source};
+use rusthena_map::rules::update;
 
 use report::{Report, Version};
 
@@ -352,7 +352,7 @@ mod tests {
     impl Folder {
         /// Files by path, each with its text.
         fn new(name: &str, files: &[(&str, &str)]) -> Self {
-            let root = std::env::temp_dir().join(format!("rudolf-import-{name}-{}", std::process::id()));
+            let root = std::env::temp_dir().join(format!("rusthena-import-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&root);
             std::fs::create_dir_all(&root).unwrap();
             let folder = Self(root);

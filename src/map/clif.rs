@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use rudolf_protocol::Bytes;
+use rusthena_protocol::Bytes;
 use tokio::sync::Notify;
 
 /// Whoever has this much waiting does not read any more. In the middle of a

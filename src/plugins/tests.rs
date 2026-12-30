@@ -32,11 +32,11 @@ fn manifests_are_checked() {
 
 #[test]
 fn code_gets_only_what_it_asks_for() {
-    let give = r#"(import "rudolf" "give_item" (func (param i32 i32 i32) (result i32)))"#;
+    let give = r#"(import "rusthena" "give_item" (func (param i32 i32 i32) (result i32)))"#;
     assert!(problem("", give).contains("player.items"));
     assert_eq!(problem("permissions = [\"player.items\"]", give), "");
     assert!(problem("", r#"(import "wasi_snapshot_preview1" "fd_write" (func))"#).contains("does not have"));
-    assert!(problem("", r#"(import "rudolf" "format_disk" (func))"#).contains("does not have"));
+    assert!(problem("", r#"(import "rusthena" "format_disk" (func))"#).contains("does not have"));
 
     let chat = r#"(func (export "before_chat") (param i32) (result i32) (i32.const 0))"#;
     assert!(problem("", chat).contains("the permission chat"));
@@ -49,7 +49,7 @@ fn code_gets_only_what_it_asks_for() {
 
 #[test]
 fn folders_need_a_grant() {
-    let root = std::env::temp_dir().join(format!("rudolf-plugins-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("rusthena-plugins-{}", std::process::id()));
     let make = |name: &str, rest: &str| {
         std::fs::create_dir_all(root.join(name)).unwrap();
         let text = format!("name = \"{name}\"\nversion = \"1\"\napi = 1\n{rest}");

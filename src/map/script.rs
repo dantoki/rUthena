@@ -3,12 +3,12 @@
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, PoisonError};
 
-use rudolf_data::{Item, Mob};
-use rudolf_protocol::play;
-use rudolf_protocol::{Bytes, Pos};
-use rudolf_script::compile::Op;
-use rudolf_script::vm::Args;
-use rudolf_script::{Flow, Host, Program, Scope, Symbol, Thread, Value, VarRef, Vars};
+use rusthena_data::{Item, Mob};
+use rusthena_protocol::play;
+use rusthena_protocol::{Bytes, Pos};
+use rusthena_script::compile::Op;
+use rusthena_script::vm::Args;
+use rusthena_script::{Flow, Host, Program, Scope, Symbol, Thread, Value, VarRef, Vars};
 use tracing::{debug, warn};
 
 use crate::map::{Effect, Map, NpcChange, Order};
@@ -122,13 +122,13 @@ impl Kind {
 
 /// Whether scripts can use this command.
 pub fn is_known(name: Symbol) -> bool {
-    KINDS.contains_key(&name) || rudolf_script::builtins::names().any(|n| n == name)
+    KINDS.contains_key(&name) || rusthena_script::builtins::names().any(|n| n == name)
 }
 
 /// The first command of a script that does not work yet.
 pub fn unknown_command(program: &Program) -> Option<Symbol> {
     static BUILTIN: LazyLock<std::collections::HashSet<Symbol>> =
-        LazyLock::new(|| rudolf_script::builtins::names().collect());
+        LazyLock::new(|| rusthena_script::builtins::names().collect());
     program.code.iter().find_map(|op| match op {
         Op::Command { name, .. } if !KINDS.contains_key(name) && !BUILTIN.contains(name) => Some(*name),
         _ => None,
@@ -270,7 +270,7 @@ impl Host for ScriptHost<'_> {
     }
 }
 
-pub(crate) fn param_of(data: &rudolf_data::GameData, player: &Player, id: u32) -> Option<i64> {
+pub(crate) fn param_of(data: &rusthena_data::GameData, player: &Player, id: u32) -> Option<i64> {
     const KILLED_BY: u32 = 121;
     const KILLED: u32 = 122;
     match id {
@@ -592,7 +592,7 @@ impl ScriptHost<'_> {
                 Value::Int(0)
             }
             mesf => {
-                let line = rudolf_script::builtins::format(t, self, args)?;
+                let line = rusthena_script::builtins::format(t, self, args)?;
                 self.send(play::say(npc_id, line.as_bytes()))?;
                 self.dialogue = true;
                 Value::Int(0)
@@ -645,7 +645,7 @@ impl ScriptHost<'_> {
                 return Ok(Flow::Wait);
             }
             progressbar => {
-                let color = rudolf_script::value::parse_int(&t.text(self, args, 0)?);
+                let color = rusthena_script::value::parse_int(&t.text(self, args, 0)?);
                 let seconds = t.int(self, args, 1)?.clamp(0, 3600) as u64;
                 self.send(play::progress_bar(color as u32, seconds as u32))?;
                 self.wait = Wait::Until { due: now + seconds * 1000, bar: true };
@@ -1211,7 +1211,7 @@ impl ScriptHost<'_> {
             unittalk => {
                 let id = count(t.int(self, args, 0)?);
                 let line = t.text(self, args, 1)?;
-                let packet = rudolf_protocol::server::chat_from(id, line.as_bytes());
+                let packet = rusthena_protocol::server::chat_from(id, line.as_bytes());
                 let alone = t.int_or(self, args, 2, BC_AREA)? == BC_SELF;
                 match self.map.players.get(&id) {
                     Some(player) if alone => player.send(packet),
@@ -1417,7 +1417,7 @@ impl ScriptHost<'_> {
             unitkill => {
                 let id = count(t.int(self, args, 0)?);
                 if self.map.monsters.contains_key(&id) {
-                    self.map.remove_monster(id, rudolf_protocol::server::Vanish::Died, now);
+                    self.map.remove_monster(id, rusthena_protocol::server::Vanish::Died, now);
                 } else if self.map.is_target(id) {
                     self.map.die(id, npc_id);
                 }
@@ -1496,7 +1496,7 @@ impl ScriptHost<'_> {
                     // Rules change flags too, as `gvgon` does.
                     getmapflag if self.map.has_rules() && name != "skill_damage" => {
                         let number = self.map.game.map_number(&map).map_or(-1, i64::from);
-                        let asked = [number, wanted, 0].map(rudolf_cpp::Value::Int);
+                        let asked = [number, wanted, 0].map(rusthena_cpp::Value::Int);
                         Value::Int(self.map.rule("map_getmapflag_sub", &mut { asked }).int().unwrap_or(0))
                     }
                     getmapflag => {
@@ -1641,7 +1641,7 @@ impl ScriptHost<'_> {
                     other => return Err(format!("the setting {other} is unknown")),
                 })
             }
-            checkre => Value::Int((data.ruleset == rudolf_data::Ruleset::Renewal).into()),
+            checkre => Value::Int((data.ruleset == rusthena_data::Ruleset::Renewal).into()),
             atcommand => {
                 let id = self.id()?;
                 let line = t.text(self, args, 0)?;

@@ -9,7 +9,7 @@ and the same `plugin.wasm` runs on Linux and Windows.
 ## Install one
 
 1. Put its folder here.
-2. Start the server. It prints a line for `conf/rudolf.toml` with what the plugin wants to do.
+2. Start the server. It prints a line for `conf/rusthena.toml` with what the plugin wants to do.
 3. If you agree, put that line under `[plugins]` and restart.
 
 A plugin that is not listed does not run. If an update wants more than you allowed,
@@ -17,7 +17,7 @@ the server says so and does not start until you decide.
 
 While the server runs, game masters can use `@plugins` to list plugins and
 `@reloadplugins` to load new code. If something is wrong with the new code, the
-old one stays. Changes to `conf/rudolf.toml`, `db/`, `npc/` and new script commands
+old one stays. Changes to `conf/rusthena.toml`, `db/`, `npc/` and new script commands
 need a restart.
 
 ## What is in the folder
@@ -105,8 +105,7 @@ work too; the names and types are in
 | `after_item_use` | player, item | |
 | `timer` | | |
 
-There are no hooks yet for skills, trades and status changes, because the server
-does not have those yet.
+There are no hooks yet for skills, trades and status changes.
 
 ### Rules
 

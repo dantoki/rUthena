@@ -1,11 +1,11 @@
-# Copy to conf/rudolf.toml and adjust, or let `rudolf setup` do it.
+# Copy to conf/rusthena.toml and adjust, or let `rusthena setup` do it.
 
-name = "RudolfEmu"
+name = "Rusthena"
 mode = "renewal"            # or "pre-renewal"; use a separate database for each
 
 # "memory" needs no database and forgets everything on exit. The environment
-# variable RUDOLF_DATABASE replaces this line.
-# database = "mysql://rudolf:password@127.0.0.1/rudolf_renewal"
+# variable RUSTHENA_DATABASE replaces this line.
+# database = "mysql://rusthena:password@127.0.0.1/rusthena_renewal"
 database = "memory"
 
 listen = "0.0.0.0"

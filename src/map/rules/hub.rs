@@ -8,9 +8,9 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use rudolf_cpp::{Error, Host, Json, Node, Obj, Program, Result, State, Value};
-use rudolf_protocol::Bytes;
-use rudolf_protocol::server::Character;
+use rusthena_cpp::{Error, Host, Json, Node, Obj, Program, Result, State, Value};
+use rusthena_protocol::Bytes;
+use rusthena_protocol::server::Character;
 use tracing::{debug, error, warn};
 
 use super::names::{self, Native, native};
@@ -198,7 +198,7 @@ impl Hub {
             Message::Created(person) => self.meet(person),
             Message::Deleted(id) => {
                 let Some(person) = self.people.get(&id).cloned() else { return };
-                let name = self.program.clone().new_text(self, rudolf_cpp::text_of(&person.name));
+                let name = self.program.clone().new_text(self, rusthena_cpp::text_of(&person.name));
                 let [id, account, party, guild] =
                     [person.id, person.account_id, person.party, person.guild].map(|n| Value::Int(n.into()));
                 self.rule("host_deleted", &mut [id, account, party, guild, name]);
@@ -244,7 +244,7 @@ impl Hub {
 
     fn name_in(data: &str) -> Option<Vec<u8>> {
         let data: Json = serde_json::from_str(data).ok()?;
-        Some(name_key(&rudolf_cpp::bytes_of(data.get("name")?.as_str()?)))
+        Some(name_key(&rusthena_cpp::bytes_of(data.get("name")?.as_str()?)))
     }
 
     fn keep(&mut self, record: Record) {
@@ -352,7 +352,7 @@ impl Host for Hub {
             }
             RecordFind => {
                 let (kind, name) = (self.words(args[0])?, self.words(args[1])?);
-                let key = (kind, name_key(&rudolf_cpp::bytes_of(&name)));
+                let key = (kind, name_key(&rusthena_cpp::bytes_of(&name)));
                 Value::Int(self.names.get(&key).copied().unwrap_or(0).into())
             }
             RecordList => {
@@ -365,7 +365,7 @@ impl Host for Hub {
                 Value::Null
             }
             PersonFind => {
-                let name = rudolf_cpp::bytes_of(&self.words(args[0])?);
+                let name = rusthena_cpp::bytes_of(&self.words(args[0])?);
                 Value::Int(self.people_by_name.get(&name_key(&name)).copied().unwrap_or(0).into())
             }
             PersonGet => {
@@ -384,7 +384,7 @@ impl Host for Hub {
                 }
                 let name = program.name("name").ok_or_else(|| Error::new("no such field"))?;
                 let name = program.get(self, into, name)?.obj()?;
-                let text = program.new_text(self, rudolf_cpp::text_of(&person.name));
+                let text = program.new_text(self, rusthena_cpp::text_of(&person.name));
                 program.fill(self, name, text)?;
                 true.into()
             }
