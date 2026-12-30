@@ -28,6 +28,7 @@ pub mod script;
 pub mod status;
 mod talk;
 mod waiting;
+mod whereabouts;
 pub mod worker;
 
 pub use clif::{ClientLink, Outbox, Packets};

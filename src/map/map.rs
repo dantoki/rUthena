@@ -145,6 +145,13 @@ pub enum Order {
     Join(Box<crate::waiting::Joining>),
     /// Takes away the monsters of a script file.
     RemoveSpawns(Arc<str>),
+    /// A monster comes from another map.
+    Arrive(Box<crate::rules::travel::Traveller>),
+    /// One of this map died on another.
+    Respawn {
+        spawn: usize,
+        mob: u32,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -1122,6 +1129,13 @@ impl Map {
                 }
             }
             Order::RemoveNpc(id) => self.remove_npc(id),
+            Order::Arrive(monster) => self.receive_monster(*monster, now),
+            Order::Respawn { spawn, mob } => {
+                // The scripts may have been read again meanwhile.
+                if self.spawns.get(spawn).is_some_and(|s| s.mob.id == mob) {
+                    self.respawn_later(spawn, now);
+                }
+            }
             Order::RemoveSpawns(file) => self.remove_spawns(&file, now),
             Order::DropItem { item: stack, pos } => {
                 self.drop_item(Floor { stack, pos, owners: vec![] }, now);

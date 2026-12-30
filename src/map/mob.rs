@@ -12,7 +12,7 @@ use rusthena_protocol::server::{self, Look, Vanish};
 use rusthena_protocol::{Bytes, Pos};
 
 use crate::battle::Fighter;
-use crate::map::{Floor, Map, SIGHT, distance, sees};
+use crate::map::{Effect, Floor, Map, Order, SIGHT, distance, sees};
 use crate::npc::Spawn;
 use crate::path::{Dir, PathFinder, line_is_clear};
 use crate::pc::{Stack, Walk};
@@ -48,6 +48,8 @@ pub struct Monster {
     pub(crate) touching: Option<u32>,
     /// Index of the spawn line, for coming back.
     pub(crate) spawn: Option<usize>,
+    /// The same on another map, from which it was sent here.
+    pub(crate) home: Option<crate::rules::travel::Home>,
     pub event: Option<Arc<str>>,
     pub(crate) target: Option<u32>,
     pub(crate) attack_ready: u64,
@@ -140,11 +142,14 @@ impl Map {
     pub(crate) fn add_wave(&mut self, wave: &Wave, now: u64) -> Vec<u32> {
         let mut ids = Vec::new();
         for n in 0..wave.count.min(MOST_AT_ONCE) {
+            let id = wave.first_id.map(|first| first + n);
             if let Some(pos) = self.random_cell(wave.area) {
                 let level = wave.mob.level;
                 let event = wave.event.clone();
-                let id = wave.first_id.map(|first| first + n);
                 ids.push(self.add_monster(id, wave.mob.clone(), wave.name.clone(), level, pos, event, None, now));
+            } else if let Some(id) = id {
+                // Noted by the script that ordered it.
+                self.forget_unit(id);
             }
         }
         ids
@@ -212,6 +217,7 @@ impl Map {
             walk: None,
             touching: None,
             spawn,
+            home: None,
             event,
             target: None,
             attack_ready: 0,
@@ -224,6 +230,7 @@ impl Map {
         self.game.map_info(&self.name, |info| info.count_monster(monster.event.as_ref(), true));
         self.monster_grid.add(id, pos);
         self.monsters.insert(id, monster);
+        self.note_unit(id);
     }
 
     /// Takes a monster off the map without rewards. It comes back if it has a
@@ -245,12 +252,22 @@ impl Map {
     }
 
     pub(crate) fn count_out(&self, monster: &Monster) {
+        self.forget_unit(monster.id);
         self.game.map_info(&self.name, |info| info.count_monster(monster.event.as_ref(), false));
     }
 
     pub(crate) fn schedule_respawn(&mut self, monster: &Monster, now: u64) {
+        if let Some((map, index)) = &monster.home {
+            let order = Order::Respawn { spawn: *index, mob: monster.mob.id };
+            self.effects.push(Effect::Order { map: map.clone(), order });
+        }
         if let Some(index) = monster.spawn {
-            let spawn = &self.spawns[index];
+            self.respawn_later(index, now);
+        }
+    }
+
+    pub(crate) fn respawn_later(&mut self, index: usize, now: u64) {
+        if let Some(spawn) = self.spawns.get(index) {
             let extra = if spawn.random_ms > 0 { rand::rng().random_range(0..=spawn.random_ms) } else { 0 };
             self.respawns.push(Reverse((now + spawn.delay_ms.max(1000) + extra, index)));
         }

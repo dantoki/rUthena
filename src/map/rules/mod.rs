@@ -23,6 +23,7 @@ mod names;
 mod script;
 mod shops;
 mod stocks;
+pub(crate) mod travel;
 mod tree;
 pub mod update;
 mod vendors;
@@ -111,3 +112,5 @@ mod sales;
 mod scripting;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod units;

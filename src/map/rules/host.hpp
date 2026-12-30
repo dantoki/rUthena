@@ -3365,7 +3365,7 @@ void host_keep_trade(map_session_data* sd) {
 int32 host_role(mob_data* md) {
 	if (md->guardian_data != nullptr && md->guardian_data->number < MAX_GUARDIANS)
 		return md->guardian_data->number;
-	return md->master_id != 0 || md->deletetimer != INVALID_TIMER ? -2 : -3;
+	return md->master_id != 0 || md->deletetimer != INVALID_TIMER || md->special_state.clone ? -2 : -3;
 }
 // Gives a guardian its place back.
 void host_post(mob_data* md, int32 number) {

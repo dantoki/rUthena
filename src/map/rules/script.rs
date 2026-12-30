@@ -256,6 +256,7 @@ impl ScriptHost<'_> {
             lengths: HashMap::new(),
             written: Vec::new(),
             travels: self.hops < crate::errand::HOPS
+                && !crate::errand::stays(name)
                 && (self.waits || self.reply.is_some() || !crate::errand::asks(&name.name())),
         };
         let mut list = Vec::with_capacity(args.len());

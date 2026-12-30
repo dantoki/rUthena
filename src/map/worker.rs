@@ -1163,6 +1163,7 @@ impl Worker {
         for place in &dungeon.places {
             if let Some(map) = self.maps.remove(&place.name) {
                 map.forget_walls();
+                map.forget_units();
             }
         }
         self.game.dungeons.remove(id);
@@ -1229,7 +1230,14 @@ impl Worker {
                     self.shared.send(worker, Command::Errand(errand.clone()));
                 }
             }
-            Effect::Errand(errand) => self.run_errand(errand),
+            Effect::Errand(errand) => match &errand.goal {
+                // Behind the orders for that map, such as for monsters it is about.
+                Goal::Map(map) => match self.shared.worker_of(map) {
+                    Some(worker) => self.shared.send(worker, Command::Errand(errand)),
+                    None => debug!("nobody is there for {errand:?}"),
+                },
+                _ => self.run_errand(errand),
+            },
             Effect::Ask(to, text) => {
                 let _ = self.shared.events.send(WorldEvent::Query(to, text));
             }

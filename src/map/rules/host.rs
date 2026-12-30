@@ -264,7 +264,7 @@ impl Map {
     }
 
     /// Shows a unit that has just appeared.
-    fn show_spawn(&mut self, id: u32) -> bool {
+    pub(super) fn show_spawn(&mut self, id: u32) -> bool {
         if let Some(monster) = self.monsters.get(&id) {
             self.show(monster.pos, 0, &monster.look(self.clock, true));
             return true;
@@ -671,6 +671,9 @@ impl Host for Map {
                 let (id, kind) = (self.id_of(unit), self.int(unit, "type"));
                 if kind != self.engine.kinds.player && kind != self.engine.kinds.monster {
                     self.engine.things.insert(id, Thing { object: unit, kind, pos: None });
+                    if kind & self.engine.kinds.companions != 0 {
+                        self.note_unit(id);
+                    }
                 } else if kind == self.engine.kinds.monster && self.engine.next_object.is_none() {
                     self.engine.newborn.insert(id, unit);
                 }
@@ -681,10 +684,13 @@ impl Host for Map {
                     let unit = object(args, 0)?;
                     self.id_of(unit)
                 };
-                if let Some(thing) = self.engine.things.remove(&id)
-                    && let Some(pos) = thing.pos
-                {
-                    self.engine.grid.remove(id, pos);
+                if let Some(thing) = self.engine.things.remove(&id) {
+                    if thing.kind & self.engine.kinds.companions != 0 {
+                        self.forget_unit(id);
+                    }
+                    if let Some(pos) = thing.pos {
+                        self.engine.grid.remove(id, pos);
+                    }
                 }
                 if !self.players.contains_key(&id) {
                     self.engine.units.remove(&id);

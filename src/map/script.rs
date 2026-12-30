@@ -147,6 +147,12 @@ impl Kind {
         )
     }
 
+    /// Finds units on any map. Those of the rules are sent on by themselves.
+    fn is_about_unit(self) -> bool {
+        use Kind::*;
+        matches!(self, unitexists | rid2name | unittalk | emotion)
+    }
+
     /// A mistake in these changes nothing a player could profit from.
     fn is_harmless(self) -> bool {
         use Kind::*;
@@ -254,11 +260,24 @@ pub(crate) struct ScriptHost<'a> {
     pub waits: bool,
     /// Who waits for what this command gives.
     pub reply: Option<crate::waiting::Address>,
+    /// The player that `clone` copies on another map.
+    pub model: Option<Box<crate::pc::Saved>>,
 }
 
 impl<'a> ScriptHost<'a> {
     pub fn new(map: &'a mut Map, now: u64, player: Option<u32>, npc: Arc<Npc>) -> Self {
-        Self { map, now, player, npc, wait: Wait::Nothing, dialogue: false, hops: 0, waits: false, reply: None }
+        Self {
+            map,
+            now,
+            player,
+            npc,
+            wait: Wait::Nothing,
+            dialogue: false,
+            hops: 0,
+            waits: false,
+            reply: None,
+            model: None,
+        }
     }
 }
 
@@ -392,6 +411,12 @@ impl Host for ScriptHost<'_> {
             return Err("this command is not supported yet".into());
         };
         let (kind, line) = (*kind, thread.line());
+        if kind.is_about_unit()
+            && let Some(goal) = self.other_map(thread, name, &args.0)
+            && let Some(flow) = self.run_elsewhere(thread, name, &args.0, goal)?
+        {
+            return Ok(flow);
+        }
         let result = self.run(kind, thread, &args);
         if let Some(id) = self.map.elsewhere.take() {
             let flow = self.run_elsewhere(thread, name, &args.0, Goal::Player(id))?;
@@ -736,6 +761,10 @@ impl ScriptHost<'_> {
             let count = count.min(crate::mob::MOST_AT_ONCE);
             let first = self.map.game.new_ids(count);
             wave.first_id = Some(first);
+            // Commands about them follow the order and find them there.
+            if let Some(number) = self.map.game.map_number(&map) {
+                (first..first + count).for_each(|id| self.map.game.whereabouts.set(id, number));
+            }
             self.map.effects.push(Effect::Order { map, order: Order::Monsters(wave) });
             (first..first + count).collect()
         };
@@ -966,12 +995,14 @@ impl ScriptHost<'_> {
             }
             rid2name => {
                 let id = count(t.int(self, args, 0)?);
+                // Its record knows if a script gave it another name.
+                let named = self.map.monsters.contains_key(&id).then(|| self.map.name_in_rules(id)).flatten();
                 let map = &self.map;
                 let player = map.players.get(&id).map(|p| text(&p.saved.character.name));
                 let npc = || map.game.npc(id).map(|n| Value::text(&n.shown));
-                let mob = || map.monsters.get(&id).map(|m| Value::text(&m.name));
+                let mob = || named.or_else(|| map.monsters.get(&id).map(|m| Value::text(&m.name)));
                 let other = || map.game.online(id).map(|o| text(&o.name));
-                player.or_else(npc).or_else(mob).or_else(other).unwrap_or(Value::text(""))
+                player.or_else(npc).or_else(mob).or_else(other).unwrap_or(Value::text("(null)"))
             }
             playerattached => Value::Int(self.id().unwrap_or(0).into()),
             attachrid => {
@@ -1820,7 +1851,7 @@ impl ScriptHost<'_> {
             }
             unitexists => {
                 let id = count(t.int(self, args, 0)?);
-                Value::Int(self.unit_pos(id).is_some().into())
+                Value::Int((self.map.has_unit(id) || self.unit_elsewhere(id).is_some()).into())
             }
 
             // Maps

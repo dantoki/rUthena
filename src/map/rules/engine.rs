@@ -78,6 +78,8 @@ pub(crate) struct Kinds {
     /// Pets and elementals, which follow their owner and fight on their own.
     /// Clients think for homunculi and mercenaries.
     pub thinking: i64,
+    /// All that belong to a player.
+    pub companions: i64,
 }
 
 #[derive(Default)]
@@ -108,7 +110,7 @@ pub(crate) struct Engine {
     pub due: IdMap<u64, i64>,
     next_timer: i64,
     /// Units whose records are up to date in this call.
-    fresh: Vec<u32>,
+    pub(super) fresh: Vec<u32>,
     /// Players whose window shows old values.
     pub outdated: Vec<u32>,
     /// Players whose clients have to be told about new values.
@@ -373,6 +375,8 @@ impl Map {
     pub(crate) fn start_rules(&mut self, rules: Arc<Rules>) {
         let program = rules.program.clone();
         let constant = |name| program.constant(name).unwrap_or(0);
+        // What only the old rules knew is gone.
+        self.engine.things.keys().for_each(|id| self.forget_unit(*id));
         self.engine = Engine {
             state: program.state(),
             rules: Some(rules.clone()),
@@ -383,6 +387,7 @@ impl Map {
                 item: constant("BL_ITEM"),
                 ground: constant("BL_SKILL"),
                 thinking: constant("BL_PET") | constant("BL_ELEM"),
+                companions: ["BL_PET", "BL_ELEM", "BL_HOM", "BL_MER"].map(constant).into_iter().sum(),
             },
             ..Engine::default()
         };
@@ -1212,7 +1217,7 @@ impl Map {
     }
 
     /// Makes a struct from what was kept and hands it to a rule.
-    fn unpack(&mut self, player: Obj, class: &str, rule: &str, from: &Json) {
+    pub(super) fn unpack(&mut self, player: Obj, class: &str, rule: &str, from: &Json) {
         let (Some(program), Some(made)) = (self.program(), self.make(class)) else { return };
         let done = program.thaw(self, made, from).map(|()| Value::Null);
         self.checked(done);
@@ -1228,7 +1233,7 @@ impl Map {
     }
 
     /// Lets a rule fill a struct, to keep it.
-    fn pack(&mut self, player: Obj, class: &str, rule: &str) -> Json {
+    pub(super) fn pack(&mut self, player: Obj, class: &str, rule: &str) -> Json {
         let (Some(program), Some(made)) = (self.program(), self.make(class)) else { return Json::Null };
         self.rule(rule, &mut [Value::Obj(player), Value::Obj(made)]);
         let kept = program.freeze(self, made);
@@ -1569,8 +1574,25 @@ impl Map {
         self.free(list);
         let cart = self.read_store(object, "cart", "items_cart");
         let storage = self.read_store(object, "storage", "items_storage");
+        let Some((status, session)) = self.describe(object) else { return };
+        if let Some(player) = self.players.get_mut(&id) {
+            let saved = &mut player.saved;
+            (saved.status, saved.session) = (status, session);
+            if let Some(cart) = cart {
+                saved.cart = cart;
+            }
+            if let Some(storage) = storage {
+                saved.storage = storage;
+            }
+        }
+    }
+
+    /// What only the rules know of a player, up to date: `status` and
+    /// `session` of what is saved.
+    pub(super) fn describe(&mut self, object: Obj) -> Option<(Json, Json)> {
+        let program = self.program()?;
         let mut character = match self.part(object, "status") {
-            Some(status) => rules.program.freeze(self, status),
+            Some(status) => program.freeze(self, status),
             None => Json::Null,
         };
         if let Json::Object(fields) = &mut character {
@@ -1584,20 +1606,11 @@ impl Map {
         let bonuses = self.pack(object, "host_bonuses", "host_pack_bonuses");
         let session = self.pack(object, "host_session", "host_pack");
         let settings = match self.part(object, "state") {
-            Some(state) => rules.program.freeze(self, state),
+            Some(state) => program.freeze(self, state),
             None => Json::Null,
         };
-        if let Some(player) = self.players.get_mut(&id) {
-            let saved = &mut player.saved;
-            saved.status = serde_json::json!({ "character": character, "bonuses": bonuses });
-            saved.session = serde_json::json!({ "state": settings, "session": session });
-            if let Some(cart) = cart {
-                saved.cart = cart;
-            }
-            if let Some(storage) = storage {
-                saved.storage = storage;
-            }
-        }
+        let status = serde_json::json!({ "character": character, "bonuses": bonuses });
+        Some((status, serde_json::json!({ "state": settings, "session": session })))
     }
 
     /// Saves everyone the rules know, each with what belongs to them.

@@ -10,7 +10,8 @@ use rusthena_script::{Flow, Host, Scope, Symbol, Thread, Value, VarRef};
 use tracing::warn;
 
 use crate::map::{Effect, Map};
-use crate::npc::Npc;
+use crate::npc::{NOWHERE, Npc};
+use crate::pc::Saved;
 use crate::rules::command::Goal;
 use crate::script::ScriptHost;
 use crate::talk::Wait;
@@ -36,6 +37,8 @@ pub struct Errand {
     hops: u8,
     /// Who waits for the answer.
     reply: Option<Address>,
+    /// The player whom `clone` copies, who is not on that map.
+    model: Option<Box<Saved>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -86,11 +89,47 @@ static ABOUT_CHATS: LazyLock<HashMap<Symbol, usize>> = LazyLock::new(|| {
     .into()
 });
 
+/// Commands about a unit, and which argument has its id. They find it on any
+/// map, but nothing else.
+static ABOUT_UNITS: LazyLock<HashMap<Symbol, usize>> = LazyLock::new(|| {
+    let first = "unitexists getunittype getunitdata setunitdata getunitname setunitname getunittitle setunittitle \
+        unitwalk unitwalkto unitwarp unitkill unitattack unitstopattack unitstopwalk unittalk unitskilluseid \
+        unitskillusepos unitblockmove unitblockskill pcblockmove pcblockskill pcfollow pcstopfollow rid2name \
+        bg_monster_set_team";
+    let second = "emotion sc_end has_hateffect showscript";
+    let third = "getscrate skilleffect hateffect";
+    let others = [("sc_start", 5), ("sc_start2", 6), ("sc_start4", 8)];
+    [first, second, third]
+        .into_iter()
+        .enumerate()
+        .flat_map(|(at, names)| names.split_whitespace().map(move |name| (name, at)))
+        .chain(others)
+        .map(|(name, at)| (Symbol::new(name), at))
+        .collect()
+});
+
+/// Whether a command is where it belongs, whoever else it names.
+pub(crate) fn stays(name: Symbol) -> bool {
+    ABOUT_UNITS.contains_key(&name) || name == Symbol::new("clone")
+}
+
 /// Commands that only want to know something, and change nothing.
 pub(crate) fn asks(name: &str) -> bool {
-    ["get", "is", "check", "count", "has_", "strcharinfo", "readparam", "vip_", "skillpointcount"]
-        .iter()
-        .any(|start| name.starts_with(start) && !name.starts_with("getitem") && !name.starts_with("getexp"))
+    [
+        "get",
+        "is",
+        "check",
+        "count",
+        "has_",
+        "strcharinfo",
+        "readparam",
+        "vip_",
+        "skillpointcount",
+        "unitexists",
+        "rid2name",
+    ]
+    .iter()
+    .any(|start| name.starts_with(start) && !name.starts_with("getitem") && !name.starts_with("getexp"))
 }
 
 impl Errand {
@@ -121,24 +160,53 @@ impl ScriptHost<'_> {
             let map = &self.map.game.npc_named(&npc)?.map;
             return (*map != self.map.name && self.map.game.has_map(map)).then(|| Goal::Map(map.clone()));
         }
-        let Some(at) = ABOUT_MAPS.get(&name) else {
-            let text = name.name();
-            let at = match &*text {
-                "sc_start" => 5,
-                "sc_start2" => 6,
-                "sc_start4" => 8,
-                "sc_end" => 1,
-                _ if ["unit", "setunit", "pcblock", "pcfollow"].iter().any(|start| text.starts_with(start)) => 0,
-                _ => return None,
-            };
-            let id = u32::try_from(thread.value(self, args.get(at)?).ok()?.as_int()).ok()?;
-            let gone = !self.map.players.contains_key(&id) && self.map.game.online(id).is_some();
-            return gone.then_some(Goal::Player(id));
-        };
+        if let Some(at) = ABOUT_UNITS.get(&name) {
+            let id = u32::try_from(thread.value(self, args.get(*at)?).ok()?.as_int()).ok()?;
+            return self.unit_elsewhere(id);
+        }
+        if name == Symbol::new("clone") {
+            return self.clone_elsewhere(thread, args);
+        }
+        let at = ABOUT_MAPS.get(&name)?;
         let map = thread.value(self, args.get(*at)?).ok()?;
         let Value::Str(map) = map else { return None };
         let map = map.trim_end_matches(".gat");
         (map != self.map.name && self.map.game.has_map(map)).then(|| Goal::Map(map.to_owned()))
+    }
+
+    /// Where a unit is that is not here.
+    pub(crate) fn unit_elsewhere(&self, id: u32) -> Option<Goal> {
+        let game = &self.map.game;
+        if id == 0 || self.map.has_unit(id) {
+            return None;
+        }
+        if game.online(id).is_some() {
+            return Some(Goal::Player(id));
+        }
+        let map = match game.npc(id) {
+            Some(npc) => npc.map.clone(),
+            None => game.map_name(game.whereabouts.of(id)?)?,
+        };
+        (map != self.map.name && map != NOWHERE && game.has_map(&map)).then_some(Goal::Map(map))
+    }
+
+    /// The map `clone` has to go to: first that of the player, then that of
+    /// the clone, along with what it copies.
+    fn clone_elsewhere(&mut self, thread: &Thread, args: &[Value]) -> Option<Goal> {
+        const PLAYER: usize = 4;
+        let Value::Str(map) = thread.value(self, args.first()?).ok()? else { return None };
+        let map = map.trim_end_matches(".gat");
+        let character = u32::try_from(thread.value(self, args.get(PLAYER)?).ok()?.as_int()).ok()?;
+        let here = self.map.players.values().find(|p| p.saved.character.id == character).map(|p| p.id());
+        match here {
+            _ if !self.map.game.has_map(map) => None,
+            None => self.map.game.online_character(character).map(Goal::Player),
+            Some(_) if map == self.map.name => None,
+            Some(id) => {
+                self.model = self.map.model(id).map(Box::new);
+                self.model.is_some().then(|| Goal::Map(map.to_owned()))
+            }
+        }
     }
 
     /// Lets a command run where it belongs. The script waits if it wants an
@@ -206,6 +274,7 @@ impl ScriptHost<'_> {
             args: parcels,
             hops: self.hops + 1,
             reply,
+            model: self.model.take(),
         };
         self.map.effects.push(Effect::Errand(Box::new(errand)));
         Ok(())
@@ -225,13 +294,22 @@ pub(crate) fn set_elsewhere(host: &ScriptHost, account: u32, var: VarRef, value:
             args: vec![Parcel::Value(Value::Ref(var)), Parcel::Value(value), Parcel::Value(Value::Int(account.into()))],
             hops: host.hops + 1,
             reply: None,
+            model: None,
         }))
     })
 }
 
 impl Map {
     /// Runs what a script on another map wants from this one.
-    pub(crate) fn run_errand(&mut self, errand: Errand, now: u64) {
+    pub(crate) fn run_errand(&mut self, mut errand: Errand, now: u64) {
+        self.clock = now;
+        match errand.model.take() {
+            Some(model) => self.with_model(*model, |map| map.do_errand(errand, now)),
+            None => self.do_errand(errand, now),
+        }
+    }
+
+    fn do_errand(&mut self, errand: Errand, now: u64) {
         let Errand { npc, name, args, hops, reply, .. } = errand;
         let Some(program) = npc.program().cloned().or_else(|| self.game.npcs.system().program().cloned()) else {
             return;

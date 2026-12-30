@@ -118,6 +118,7 @@ impl Map {
         }
         self.engine.newborn.remove(&id);
         let mob = u32::try_from(self.int(unit, "mob_id")).ok().and_then(|mob| self.game.data.mobs.get(mob)).cloned();
+        let mob = mob.or_else(|| self.kind_of_clone(unit));
         let Some(mob) = mob else { return };
         let name = self.get(unit, "name");
         let name = String::from_utf8_lossy(&self.text(name)).into_owned();

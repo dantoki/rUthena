@@ -465,6 +465,11 @@ impl Map {
                 self.flag_by_rules(a, b != 0, &words);
                 0
             }
+            "send monster" => {
+                let mut words = words.split(' ').filter_map(|w| w.parse().ok());
+                let pos = Pos::new(words.next().unwrap_or(0), words.next().unwrap_or(0));
+                u16::try_from(b).is_ok_and(|map| self.send_monster(id, map, pos)).into()
+            }
             "refresh" => {
                 self.show_all_again(id);
                 0

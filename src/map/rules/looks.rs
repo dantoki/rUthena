@@ -129,6 +129,13 @@ impl Map {
         Some(Box::new(dress))
     }
 
+    /// The name of a monster in its record, if it has one.
+    pub(crate) fn name_in_rules(&mut self, id: u32) -> Option<rusthena_script::Value> {
+        let unit = self.engine.units.get(&id)?.object;
+        let name = self.get(unit, "name");
+        Some(rusthena_script::Value::text(String::from_utf8_lossy(&self.text(name))))
+    }
+
     /// Class, name and looks of a monster as its record has them.
     pub(super) fn reread_monster(&mut self, id: u32) {
         let Some(unit) = self.engine.units.get(&id).map(|u| u.object) else { return };
