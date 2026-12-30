@@ -1063,3 +1063,15 @@ mod everyone {
         talk_to_all(Ruleset::PreRenewal);
     }
 }
+
+#[test]
+fn times_and_crashes_are_counted() {
+    use crate::metrics::{Times, caught};
+    assert_eq!(caught(|| 5), Some(5));
+    assert_eq!(caught(|| panic!("a test")), None::<()>);
+    let times = Times::default();
+    for ms in [3, 60, 4] {
+        times.note(std::time::Duration::from_millis(ms));
+    }
+    assert_eq!(times.seen(), (3, 67, 60, 1));
+}

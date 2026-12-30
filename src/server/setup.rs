@@ -140,7 +140,8 @@ pub async fn check(config: Config) -> anyhow::Result<()> {
         }
     }
     let (login_port, char_port, map_port, web_port) = (0, 0, 0, 0);
-    let config = Config { listen: Ipv4Addr::LOCALHOST.into(), login_port, char_port, map_port, web_port, ..config };
+    let listen = Ipv4Addr::LOCALHOST.into();
+    let config = Config { listen, login_port, char_port, map_port, web_port, metrics_port: None, ..config };
     // Scripts and plugins run at the start; what they save must not reach the real database.
     let server = Server::start(config, Db::open("memory").await?).await.context("the server would not start")?;
     server.stop().await?;

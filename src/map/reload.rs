@@ -16,6 +16,7 @@ use tracing::error;
 use crate::dungeon::Template;
 use crate::game::{Game, Rates};
 use crate::map::{Map, Order};
+use crate::metrics::caught;
 use crate::npc::{Npc, Npcs, Setup};
 use crate::pc::Player;
 use crate::plugins::Instances;
@@ -487,6 +488,9 @@ pub(crate) fn forget_npcs(game: &Game, wanted: impl Fn(&Npc) -> bool) -> Vec<Arc
 
 /// Runs a part of a change that must not take the others with it.
 pub(crate) fn guarded<T>(what: &str, map: &str, act: impl FnOnce() -> T) -> Option<T> {
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(act));
-    result.map_err(|_| error!("{what} on map {map} crashed")).ok()
+    let result = caught(act);
+    if result.is_none() {
+        error!("{what} on map {map} crashed");
+    }
+    result
 }

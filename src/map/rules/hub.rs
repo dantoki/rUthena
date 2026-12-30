@@ -3,7 +3,6 @@
 //! runs here, on one thread that answers the maps.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
@@ -15,6 +14,7 @@ use tracing::{debug, error, info, warn};
 
 use super::names::{self, Native, native};
 use super::{Rules, Texts};
+use crate::metrics::caught;
 use crate::worker::{Changes, Record};
 
 /// Guilds that gained experience and the like are written this often.
@@ -152,7 +152,7 @@ impl Hub {
             };
             let stop = matches!(message, Some(Message::Stop));
             if let Some(message) = message
-                && catch_unwind(AssertUnwindSafe(|| self.handle(message))).is_err()
+                && caught(|| self.handle(message)).is_none()
             {
                 error!("a request about parties, guilds or letters crashed");
                 self.state.recover();
@@ -179,7 +179,7 @@ impl Hub {
 
     /// A crash here must not end parties, guilds and letters for everyone.
     fn guarded(&mut self, act: impl FnOnce(&mut Self)) {
-        if catch_unwind(AssertUnwindSafe(|| act(self))).is_err() {
+        if caught(|| act(self)).is_none() {
             error!("saving guilds and letters crashed");
             self.state.recover();
         }
@@ -201,19 +201,19 @@ impl Hub {
         let old_program = std::mem::replace(&mut self.program, program);
         let old_texts = std::mem::replace(&mut self.texts, rules.texts.clone());
         self.trying = true;
-        let taken = catch_unwind(AssertUnwindSafe(|| self.take_over(&kept)));
+        let taken = caught(|| self.take_over(&kept));
         self.trying = false;
         let changed = std::mem::take(&mut self.changed);
         let problem = match taken {
-            Ok(Ok(true)) if changed.is_empty() => {
+            Some(Ok(true)) if changed.is_empty() => {
                 self.problems.clear();
                 self.rule("host_renewed", &mut []);
                 return Ok(());
             }
-            Ok(Ok(true)) => "they change records as soon as they start".to_owned(),
-            Ok(Ok(false)) => "they would lose something of what is under way".to_owned(),
-            Ok(Err(e)) => e.to_string(),
-            Err(_) => "they crash".to_owned(),
+            Some(Ok(true)) => "they change records as soon as they start".to_owned(),
+            Some(Ok(false)) => "they would lose something of what is under way".to_owned(),
+            Some(Err(e)) => e.to_string(),
+            None => "they crash".to_owned(),
         };
         (self.state, self.program, self.texts) = (old_state, old_program, old_texts);
         Err(problem)

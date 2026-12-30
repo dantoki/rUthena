@@ -15,6 +15,7 @@ mod grid;
 mod ids;
 mod item;
 pub mod map;
+pub mod metrics;
 pub mod mob;
 pub mod npc;
 pub mod path;

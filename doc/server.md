@@ -88,13 +88,21 @@ do the same. PIN codes are off; `pin = true` in `conf/rusthena.toml` turns them 
 | Command | Reads again | Players |
 |---|---|---|
 | `@reloadscript` | All of `npc`, and those of plugins | Stay where they are; open dialogues end |
-| `@reloadbattleconf` | `conf/battle` and the rates in `conf/rusthena.toml` | Stay where they are |
+| `@reloadbattleconf` | `conf/battle` and the rates in `conf/rusthena.toml` | Stay where they are; after a change of experience, drops or the strength of monsters, they load their map again |
 | `@reloadmsgconf`, `@reloadmotd` | Messages | Stay where they are |
-| `@reloaditemdb`, `@reloadmobdb`, `@reloadskilldb`, `@reloadatcommand` and the others | All of `db`, `conf/groups.yml` and `conf/atcommands.yml` | Load their map again |
+| `@reloaditemdb`, `@reloadmobdb`, `@reloadskilldb`, `@reloadatcommand` and the others | All of `db` and `rules`, `conf/groups.yml` and `conf/atcommands.yml` | Load their map again |
 
 Everything is read and checked first, while the game goes on. If a file is broken, nothing
-changes and the command says what is wrong. Formulas in `rules`, ports and the database need
-a restart.
+changes and the command says what is wrong. Ports and the database need a restart.
+
+Parties, guilds, letters and auctions follow the new files too, and keep what is on its way.
+If new `rules` cannot take that over, these parts go on with the old ones until the next
+start, and the command says so. Then restart soon.
+
+`setbattleflag` in scripts and `@setbattleflag` count at once on all maps, until the server
+ends or `@reloadbattleconf` brings back what the files say. The rates of monsters are part of
+their table: they change with the third argument 1, which has everyone load their map again,
+or with the next `@reloadmobdb`.
 
 The script commands `query_sql` and `query_logsql` need MariaDB. They see Rusthena's own
 tables, which are not those of rAthena.
@@ -149,6 +157,27 @@ If the database is away for a while, players go on and the server saves again an
 it works. If the database refuses something for good, the log says so, and what was
 not saved is in a file in the folder `unsaved`. That account stays locked until the next
 start, so nothing can be doubled. Look at the file before you restart.
+
+## Watch it
+
+`metrics_port = 9180` in `conf/rusthena.toml` has the server tell its numbers at
+`http://127.0.0.1:9180/metrics`, in the format of Prometheus. It is off by default, and only
+this machine can ask. `metrics_listen` changes the address, for example to one of a private
+network; there is no password, so never use one that players can reach.
+
+| Number | Look closer when |
+|---|---|
+| `rusthena_players`, `rusthena_map_players` | |
+| `rusthena_worker_tick_seconds`, `rusthena_map_tick_seconds` | A tick needs more than 10 ms on average |
+| `rusthena_worker_late_ticks_total`, `rusthena_map_late_ticks_total` | They grow: players feel it |
+| `rusthena_worker_longest_tick_seconds`, `rusthena_map_longest_tick_seconds` | Since the last look |
+| `rusthena_database_queue` | It keeps growing: the database is too slow or away |
+| `rusthena_save_seconds`, `rusthena_failed_saves_total` | Saves fail |
+| `rusthena_unsaved_total` | It is not 0: see the folder `unsaved` |
+| `rusthena_panics_total` | It is not 0: the log says what crashed |
+| `rusthena_uptime_seconds`, `rusthena_instances` | |
+
+Maps of instances count for their worker, but have no line of their own.
 
 ## Backups
 

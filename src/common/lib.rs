@@ -30,6 +30,7 @@ pub struct Ports {
     pub character: u16,
     pub map: u16,
     pub web: u16,
+    pub metrics: Option<u16>,
 }
 
 pub struct Shared {

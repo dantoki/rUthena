@@ -128,11 +128,19 @@ impl Server {
         let character = bind(config.char_port).await?;
         let map = bind(config.map_port).await?;
         let web = bind(config.web_port).await?;
+        let metrics = match config.metrics_port {
+            Some(port) => {
+                let address = (config.metrics_listen, port);
+                Some(TcpListener::bind(address).await.with_context(|| format!("port {port} cannot be opened"))?)
+            }
+            None => None,
+        };
         let ports = Ports {
             login: login.local_addr()?.port(),
             character: character.local_addr()?.port(),
             map: map.local_addr()?.port(),
             web: web.local_addr()?.port(),
+            metrics: metrics.as_ref().map(TcpListener::local_addr).transpose()?.map(|address| address.port()),
         };
         let limits = Limits::new(config.max_connections, config.max_connections_per_ip);
         let world_handle = world.handle();
@@ -154,7 +162,11 @@ impl Server {
             tokio::spawn(accept(listener, service, Arc::new(lengths), limits.clone(), shared.clone()))
         });
         let web = tokio::spawn(accept_web(web, limits, rusthena_web::Web::new(shared.clone())));
-        let listeners = listeners.into_iter().chain([web]).collect();
+        let metrics = metrics.map(|listener| {
+            info!("metrics are at port {}", ports.metrics.unwrap_or_default());
+            tokio::spawn(accept_metrics(listener, world.handle()))
+        });
+        let listeners = listeners.into_iter().chain([web]).chain(metrics).collect();
         info!("ready on ports {}, {}, {} and {}", ports.login, ports.character, ports.map, ports.web);
         Ok(Self { ports, db, world, listeners, saver, ending, last_wait, _claim: claim })
     }
@@ -194,6 +206,26 @@ async fn accept_web(listener: TcpListener, limits: Arc<Limits>, web: Arc<rusthen
             let _permit = permit;
             if let Err(e) = web.serve(stream).await {
                 debug!("{remote} over HTTP: {e:#}");
+            }
+        });
+    }
+}
+
+async fn accept_metrics(listener: TcpListener, world: WorldHandle) {
+    /// More would only be a mistake.
+    const MOST: usize = 8;
+    let limit = Arc::new(tokio::sync::Semaphore::new(MOST));
+    loop {
+        let Ok((stream, remote)) = listener.accept().await else {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            continue;
+        };
+        let Ok(permit) = limit.clone().try_acquire_owned() else { continue };
+        let world = world.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            if let Err(e) = rusthena_web::serve_metrics(stream, || world.metrics()).await {
+                debug!("{remote} asks for metrics: {e:#}");
             }
         });
     }
@@ -322,17 +354,21 @@ async fn save(
     let ids: Vec<u32> = changes.players.iter().map(|p| p.character.id).collect();
     let what = format!("characters {ids:?} and {} records", changes.records.len());
     let mut tries = Tries::new(&what, ending);
+    let start = Instant::now();
     while !tries.once(db.save(changes, known)).await {
+        world.numbers().failed_saves.fetch_add(1, Ordering::Relaxed);
         // Unknown now what was written, so the next try writes all.
         ids.iter().for_each(|id| drop(known.remove(id)));
         world.set_saver_behind(true);
         if !tries.go_on().await {
             world.set_saver_behind(false);
             put_aside(changes);
+            world.numbers().lost_saves.fetch_add(1, Ordering::Relaxed);
             return false;
         }
     }
     world.set_saver_behind(false);
+    world.numbers().saves.note(start.elapsed());
     true
 }
 
@@ -357,6 +393,7 @@ async fn save_players(
                 continue;
             }
         };
+        let _handling = desk.world.handling();
         match event {
             None | Some(WorldEvent::Stopped) => return,
             Some(WorldEvent::Save(changes)) => {

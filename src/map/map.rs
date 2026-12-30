@@ -22,6 +22,7 @@ use crate::dungeon::{Dungeon, End};
 use crate::fight::Impact;
 use crate::game::Game;
 use crate::ids::{IdMap, IdSet};
+use crate::metrics::Times;
 use crate::mob::{Monster, THINK_MS, Wave};
 use crate::npc::{Kind, Npc, Setup, Spawn};
 use crate::path::{Dir, PathFinder};
@@ -253,6 +254,7 @@ pub struct Map {
     /// NPCs whose timer runs.
     pub(crate) timers: IdSet,
     pub effects: Vec<Effect>,
+    pub(crate) ticks: Arc<Times>,
     /// The player on another map that a script command was about.
     pub(crate) elsewhere: Option<u32>,
     /// The player leaves, so scripts cannot wait for anything.
@@ -283,6 +285,7 @@ impl Map {
         // Everything is due at once; it appears when the first player comes.
         let due = spawns.iter().enumerate().flat_map(|(index, s)| (0..s.count).map(move |_| Reverse((0, index))));
         let mut map = Self {
+            ticks: game.maps.get(&name).map(|info| info.ticks.clone()).unwrap_or_default(),
             dungeon: game.dungeons.of_map(&name),
             name,
             game,

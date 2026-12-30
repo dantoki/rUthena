@@ -138,7 +138,7 @@ impl Realm {
         let (to_events, events) = unbounded_channel();
         let records: Vec<Record> = database.records.values().cloned().collect();
         let exits = Arc::new(Exits {
-            events: to_events,
+            events: crate::metrics::Events::new(to_events),
             hub: Some(to_hub),
             castles: Castles::of(&records),
             stocks: Stocks::of(&records),

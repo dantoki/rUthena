@@ -1,7 +1,6 @@
 //! Worker threads. Each owns some of the maps and runs them alone.
 
 use std::collections::{BTreeMap, HashMap};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Barrier, Mutex, PoisonError, RwLock, TryLockError};
@@ -26,6 +25,7 @@ use crate::errand::Errand;
 use crate::game::{Game, MapInfo, Rates};
 use crate::ids::IdMap;
 use crate::map::{Effect, Map, Order};
+use crate::metrics::{Events, SLOW_TICK, Times, caught};
 use crate::npc::{FIRST_ID, NOWHERE, Npcs, Setup};
 use crate::path::PathFinder;
 use crate::pc::{Player, Saved};
@@ -39,7 +39,6 @@ use crate::waiting::{Address, Reply, Rows};
 
 pub(crate) const STACK: usize = 64 << 20;
 const TICK: Duration = Duration::from_millis(10);
-const SLOW_TICK: Duration = Duration::from_millis(50);
 const SAVE_EVERY: Duration = Duration::from_secs(60);
 /// Requests handled before movement gets its turn again.
 const REQUESTS_PER_TICK: usize = 4096;
@@ -181,7 +180,7 @@ pub struct AccountOrder {
 
 /// What maps use to reach the outside at once, in the order of their doing.
 pub(crate) struct Exits {
-    pub events: UnboundedSender<WorldEvent>,
+    pub events: Events,
     pub hub: Option<Sender<Message>>,
     pub castles: Castles,
     pub stocks: Stocks,
@@ -192,7 +191,7 @@ pub(crate) struct Exits {
 
 impl Exits {
     pub fn save(&self, changes: Changes) {
-        let _ = self.events.send(WorldEvent::Save(changes));
+        self.events.send(WorldEvent::Save(changes));
     }
 
     pub fn save_record(&self, record: Record) {
@@ -213,7 +212,9 @@ struct Shared {
     workers: Vec<Sender<Command>>,
     /// The one all maps have, or are just changing to.
     game: RwLock<Arc<Game>>,
-    events: UnboundedSender<WorldEvent>,
+    events: Events,
+    /// Those of each worker.
+    ticks: Vec<Times>,
     started: Instant,
     /// Passed once every worker has sent its last handover.
     all_stopping: Barrier,
@@ -372,6 +373,7 @@ impl World {
         (loader, origin): (Loader, Origin),
         events: UnboundedSender<WorldEvent>,
     ) -> anyhow::Result<Self> {
+        let events = Events::new(events);
         let Stored { vars, records, people } = stored;
         let workers = workers.max(1);
         // Sorted, so map placement is the same on every start.
@@ -424,6 +426,7 @@ impl World {
             workers: senders,
             game: RwLock::new(game.clone()),
             events,
+            ticks: (0..workers).map(|_| Times::default()).collect(),
             started: Instant::now(),
             all_stopping: Barrier::new(workers),
             loader: Mutex::new(loader),
@@ -496,9 +499,9 @@ impl World {
             error!("the hub crashed");
         }
         if let Some(vars) = self.shared.game().changed_vars() {
-            let _ = self.shared.events.send(WorldEvent::ServerVars(vars));
+            self.shared.events.send(WorldEvent::ServerVars(vars));
         }
-        let _ = self.shared.events.send(WorldEvent::Stopped);
+        self.shared.events.send(WorldEvent::Stopped);
     }
 }
 
@@ -512,6 +515,18 @@ pub fn autotraders(records: &[Record]) -> Vec<(u32, u32)> {
 }
 
 impl WorldHandle {
+    pub(crate) fn events(&self) -> &Events {
+        &self.0.events
+    }
+
+    pub(crate) fn ticks(&self) -> &[Times] {
+        &self.0.ticks
+    }
+
+    pub(crate) fn uptime(&self) -> Duration {
+        self.0.started.elapsed()
+    }
+
     /// While saving waits for the database, the regular saves pause.
     pub fn set_saver_behind(&self, behind: bool) {
         self.0.saver_behind.store(behind, Ordering::Relaxed);
@@ -690,8 +705,8 @@ impl Worker {
                     std::thread::sleep(Duration::from_millis(200));
                     let origin = shared.origin.lock().unwrap_or_else(PoisonError::into_inner);
                     shared.tables_wanted.store(false, Ordering::Relaxed);
-                    let result = catch_unwind(AssertUnwindSafe(|| shared.reload(&origin, &command, "")));
-                    match result.unwrap_or_else(|_| Err(anyhow::anyhow!("reading the files crashed"))) {
+                    let result = caught(|| shared.reload(&origin, &command, ""));
+                    match result.unwrap_or_else(|| Err(anyhow::anyhow!("reading the files crashed"))) {
                         Ok(_) => info!("monsters follow the new rates"),
                         Err(e) => error!("the new rates are not in force: {e:#}"),
                     }
@@ -705,8 +720,8 @@ impl Worker {
                         return say("Files are being read already. Try again in a moment.");
                     }
                 };
-                let result = catch_unwind(AssertUnwindSafe(|| shared.reload(&origin, &command, &about)));
-                match result.unwrap_or_else(|_| Err(anyhow::anyhow!("reading the files crashed, see the log"))) {
+                let result = caught(|| shared.reload(&origin, &command, &about));
+                match result.unwrap_or_else(|| Err(anyhow::anyhow!("reading the files crashed, see the log"))) {
                     Ok(text) => say(&text),
                     Err(e) => {
                         warn!("@{command} {about}: {e:#}");
@@ -786,7 +801,7 @@ impl Worker {
             }
         }
         // Whatever happens, the maps of this worker go on.
-        while catch_unwind(AssertUnwindSafe(|| self.work())).is_err() {
+        while caught(|| self.work()).is_none() {
             error!("map worker {} crashed and goes on", self.index);
             self.recover();
             std::thread::sleep(TICK);
@@ -802,7 +817,7 @@ impl Worker {
     /// Whether this went without a crash. A bug triggered by one player must
     /// not take down everyone else's map.
     fn attempt(&mut self, what: &str, act: impl FnOnce(&mut Self)) -> bool {
-        let done = catch_unwind(AssertUnwindSafe(|| act(self))).is_ok();
+        let done = caught(|| act(self)).is_some();
         if !done {
             error!("{what} crashed");
             self.recover();
@@ -850,6 +865,7 @@ impl Worker {
                 self.tick();
                 next_tick = started + TICK;
                 let took = started.elapsed();
+                self.shared.ticks[self.index].note(took);
                 if took > SLOW_TICK {
                     warn!("map worker {} needed {took:?} for one tick", self.index);
                 }
@@ -1031,9 +1047,9 @@ impl Worker {
         let now = self.now();
         let mut replies = Vec::new();
         for map in self.maps.values_mut().filter(|m| m.players().next().is_some()) {
-            match catch_unwind(AssertUnwindSafe(|| map.gathered(gather, now))) {
-                Ok(lines) => replies.push(lines),
-                Err(_) => {
+            match caught(|| map.gathered(gather, now)) {
+                Some(lines) => replies.push(lines),
+                None => {
                     error!("a command crashed on map {}", map.name);
                     map.recover();
                 }
@@ -1141,7 +1157,7 @@ impl Worker {
         let now = self.now();
         for place in &dungeon.places {
             let Some(map) = self.maps.get_mut(&place.name) else { continue };
-            if catch_unwind(AssertUnwindSafe(|| map.run_label(label, now))).is_err() {
+            if caught(|| map.run_label(label, now)).is_none() {
                 error!("{label} on map {} crashed", place.name);
                 map.recover();
             }
@@ -1209,12 +1225,16 @@ impl Worker {
     fn tick(&mut self) {
         let now = self.now();
         let mut effects = Vec::new();
+        let mut begun = Instant::now();
         for map in self.maps.values_mut().filter(|m| m.is_active()) {
-            if catch_unwind(AssertUnwindSafe(|| map.tick(now, &mut self.paths))).is_err() {
+            if caught(|| map.tick(now, &mut self.paths)).is_none() {
                 error!("map {} crashed during its tick", map.name);
                 map.recover();
             }
             effects.append(&mut map.effects);
+            let ended = Instant::now();
+            map.ticks.note(ended - begun);
+            begun = ended;
         }
         self.apply(effects);
         self.active = self.maps.values().any(Map::is_active);
@@ -1277,7 +1297,7 @@ impl Worker {
                 _ => self.run_errand(errand),
             },
             Effect::Ask(to, text) => {
-                let _ = self.shared.events.send(WorldEvent::Query(to, text));
+                self.shared.events.send(WorldEvent::Query(to, text));
             }
             Effect::Answer(to, reply) => match self.shared.worker_of(&to.map) {
                 Some(worker) => self.shared.send(worker, Command::Answer(to, reply)),
@@ -1370,7 +1390,7 @@ impl Worker {
         let now = self.now();
         if let Some(map) = self.locations.get(&account_id).and_then(|map| self.maps.get_mut(map)) {
             // The script may crash, the player is saved in any case.
-            if catch_unwind(AssertUnwindSafe(|| map.farewell(account_id, now))).is_err() {
+            if caught(|| map.farewell(account_id, now)).is_none() {
                 error!("a logout script crashed");
                 map.recover();
             }
@@ -1384,7 +1404,7 @@ impl Worker {
         self.game.note_online(saved.character.account_id, None);
         self.shared.exits.hub(Message::Left(Person::of(&saved.character)));
         let left = Departure { saved, link, reason };
-        let _ = self.shared.events.send(WorldEvent::Left(Box::new(left)));
+        self.shared.events.send(WorldEvent::Left(Box::new(left)));
     }
 
     fn save_everyone(&mut self) {
@@ -1392,7 +1412,7 @@ impl Worker {
             return;
         }
         for map in self.maps.values_mut() {
-            if catch_unwind(AssertUnwindSafe(|| map.save_ruled())).is_err() {
+            if caught(|| map.save_ruled()).is_none() {
                 error!("map {} crashed while saving", map.name);
                 map.recover();
             }
@@ -1403,12 +1423,12 @@ impl Worker {
         let others = self.maps.values().flat_map(|m| m.players().filter(|p| !m.is_ruled(p.id())));
         for player in others {
             let changes = Changes { players: vec![player.saved.clone()], records: vec![] };
-            let _ = self.shared.events.send(WorldEvent::Save(changes));
+            self.shared.events.send(WorldEvent::Save(changes));
         }
         if self.index == FIRST
             && let Some(vars) = self.game.changed_vars()
         {
-            let _ = self.shared.events.send(WorldEvent::ServerVars(vars));
+            self.shared.events.send(WorldEvent::ServerVars(vars));
         }
     }
 

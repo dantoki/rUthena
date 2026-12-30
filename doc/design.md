@@ -195,7 +195,7 @@ fighting has not been compared yet.
 
 - Play with the real client first: all windows, every job, a siege.
 - Passwords cross the network unencrypted, because the client sends them that way.
-- There are no metrics; the log is all there is.
+- Metrics are off by default; see [server.md](server.md#watch-it).
 - A script that waits for an answer from another map (`donpcevent`, `getmapunits`) ends there
   if its player leaves meanwhile. Take the price or set the variable before that, then
   give the reward.

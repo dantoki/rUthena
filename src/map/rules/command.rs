@@ -648,7 +648,7 @@ impl Map {
 
     pub(super) fn tell_outside(&self, event: WorldEvent) {
         if let Some(exits) = &self.exits {
-            let _ = exits.events.send(event);
+            exits.events.send(event);
         }
     }
 

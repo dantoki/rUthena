@@ -10,6 +10,7 @@ use rusthena_data::GameData;
 use rusthena_script::Vars;
 
 use crate::dungeon::Dungeons;
+use crate::metrics::Times;
 use crate::npc::{Npc, Npcs, Setup};
 use crate::rules::bindings::Bindings;
 use crate::rules::command::{Online, find_name};
@@ -34,13 +35,14 @@ impl Default for Rates {
 pub struct MapInfo {
     pub worker: usize,
     pub players: AtomicU32,
+    pub(crate) ticks: Arc<Times>,
     /// Living monsters by the event they trigger, for scripts elsewhere.
     monsters: Mutex<HashMap<Option<Arc<str>>, u32>>,
 }
 
 impl MapInfo {
     pub fn new(worker: usize) -> Self {
-        Self { worker, players: AtomicU32::new(0), monsters: Mutex::default() }
+        Self { worker, players: AtomicU32::new(0), ticks: Arc::default(), monsters: Mutex::default() }
     }
 
     pub(crate) fn count_monster(&self, event: Option<&Arc<str>>, up: bool) {

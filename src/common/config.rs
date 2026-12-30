@@ -41,6 +41,10 @@ pub struct Config {
     pub map_port: u16,
     /// For emblems and settings, over HTTP; its address is set in the client.
     pub web_port: u16,
+    /// Numbers for Prometheus, under `/metrics`. Without it there are none.
+    pub metrics_port: Option<u16>,
+    /// Anyone who reaches this address can read them.
+    pub metrics_listen: IpAddr,
     /// Map worker threads; 0 picks one per core.
     pub workers: usize,
     pub character_slots: u8,
@@ -126,6 +130,8 @@ impl Default for Config {
             char_port: 6121,
             map_port: 5121,
             web_port: 8888,
+            metrics_port: None,
+            metrics_listen: Ipv4Addr::LOCALHOST.into(),
             workers: 0,
             character_slots: 15,
             pin: false,
@@ -173,6 +179,12 @@ impl Config {
             (3..=15).contains(&config.character_slots) && config.character_slots.is_multiple_of(3),
             "character_slots must be 3, 6, 9, 12 or 15"
         );
+        // Windows would let both have it, at different addresses.
+        let ports = [config.login_port, config.char_port, config.map_port, config.web_port];
+        ensure!(
+            config.metrics_port.is_none_or(|port| !ports.contains(&port)),
+            "metrics_port must not be one of the ports for players"
+        );
         Ok(config)
     }
 }
@@ -180,6 +192,15 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn metrics_are_off_and_never_where_players_connect() {
+        let config = Config::parse("").unwrap();
+        assert!(config.metrics_port.is_none() && config.metrics_listen.is_loopback());
+        assert_eq!(Config::parse("metrics_port = 9180").unwrap().metrics_port, Some(9180));
+        assert!(Config::parse("metrics_port = 8888").is_err());
+        assert!(Config::parse("web_port = 80\nmetrics_port = 80").is_err());
+    }
 
     #[test]
     fn errors_do_not_show_the_password() {

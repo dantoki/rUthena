@@ -710,6 +710,67 @@ async fn post(game: &Game, path: &str, fields: &[(&str, &[u8])]) -> (u16, Vec<u8
     (status, answer[end + 4..].to_vec())
 }
 
+async fn get(port: u16, path: &str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.unwrap();
+    stream.write_all(format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes()).await.unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).await.unwrap();
+    answer
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn metrics_have_a_port_of_their_own() {
+    let game = game(1).await;
+    assert_eq!(game.server.ports.metrics, None);
+    let game = game.restart_with(Config { metrics_port: Some(0), ..config(Grants::new()) }).await;
+    let port = game.server.ports.metrics.unwrap();
+    let number = |page: &str, name: &str| -> f64 {
+        let line = page.lines().find_map(|l| l.strip_prefix(name)?.strip_prefix(' '));
+        line.unwrap_or_else(|| panic!("no {name} in {page}")).parse().unwrap()
+    };
+    let page = get(port, "/metrics").await;
+    assert!(page.starts_with("HTTP/1.1 200") && page.contains("text/plain; version=0.0.4"), "{page}");
+    assert_eq!(number(&page, "rusthena_players"), 0.0);
+
+    let player = game.join(0).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let page = get(port, "/metrics").await;
+    assert_eq!(number(&page, "rusthena_players"), 1.0);
+    assert_eq!(number(&page, "rusthena_map_players{map=\"prontera\"}"), 1.0);
+    let ticks = |page: &str| number(page, "rusthena_map_tick_seconds_count{map=\"prontera\"}");
+    assert!(ticks(&page) > 5.0 && number(&page, "rusthena_map_tick_seconds_sum{map=\"prontera\"}") > 0.0);
+    assert!((0..4).all(|w| number(&page, &format!("rusthena_worker_tick_seconds_count{{worker=\"{w}\"}}")) > 0.0));
+    assert!(number(&page, "rusthena_uptime_seconds") > 0.4);
+    let before = number(&page, "rusthena_save_seconds_count");
+
+    drop(player);
+    let mut page = String::new();
+    for _ in 0..100 {
+        page = get(port, "/metrics").await;
+        if number(&page, "rusthena_players") == 0.0 && number(&page, "rusthena_database_queue") == 0.0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(number(&page, "rusthena_save_seconds_count") > before, "{page}");
+    for name in ["players", "database_queue", "failed_saves_total", "unsaved_total", "panics_total"] {
+        assert_eq!(number(&page, &format!("rusthena_{name}")), 0.0, "{page}");
+    }
+    // Each kind of number is explained once.
+    let mut kinds: Vec<_> = page.lines().filter(|l| l.starts_with("# TYPE")).collect();
+    let all = kinds.len();
+    kinds.sort_unstable();
+    kinds.dedup();
+    assert_eq!(kinds.len(), all);
+
+    // Nothing else is there, and players do not find it at their port.
+    assert!(get(port, "/").await.starts_with("HTTP/1.1 404"));
+    assert!(get(game.server.ports.web, "/metrics").await.starts_with("HTTP/1.1 404"));
+    game.server.stop().await.unwrap();
+    assert!(tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.is_err());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn emblems_settings_and_party_searches_go_over_http() {
     let game = game(2).await;

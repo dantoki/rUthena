@@ -70,6 +70,41 @@ impl From<Json> for Answer {
     }
 }
 
+type Reply = Result<Response<Full<Bytes>>, Infallible>;
+
+fn reply(status: StatusCode, answer: Answer) -> Response<Full<Bytes>> {
+    let mut response = Response::new(Full::new(answer.body));
+    *response.status_mut() = status;
+    response.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static(answer.kind));
+    response
+}
+
+async fn serve_one<F: Future<Output = Reply>>(
+    stream: TcpStream,
+    answer: impl Fn(Request<Incoming>) -> F,
+) -> anyhow::Result<()> {
+    let connection = hyper::server::conn::http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(TIME)
+        .keep_alive(false)
+        .serve_connection(TokioIo::new(stream), service_fn(answer));
+    Ok(tokio::time::timeout(TIME, connection).await.context("the request took too long")??)
+}
+
+/// Answers one request for `/metrics` with this text. This is for a port of its
+/// own that players do not reach.
+pub async fn serve_metrics(stream: TcpStream, text: impl Fn() -> String) -> anyhow::Result<()> {
+    serve_one(stream, |request| {
+        let known = request.method() == Method::GET && request.uri().path() == "/metrics";
+        let response = match known {
+            true => reply(StatusCode::OK, Answer { kind: "text/plain; version=0.0.4", body: text().into() }),
+            false => reply(StatusCode::NOT_FOUND, Answer { kind: "text/plain", body: "Error".into() }),
+        };
+        std::future::ready(Ok(response))
+    })
+    .await
+}
+
 pub struct Web {
     shared: Arc<Shared>,
     parties: Parties,
@@ -84,16 +119,10 @@ impl Web {
 
     /// Answers one request and closes the connection.
     pub async fn serve(self: Arc<Self>, stream: TcpStream) -> anyhow::Result<()> {
-        let service = service_fn(|request| self.answer(request));
-        let connection = hyper::server::conn::http1::Builder::new()
-            .timer(TokioTimer::new())
-            .header_read_timeout(TIME)
-            .keep_alive(false)
-            .serve_connection(TokioIo::new(stream), service);
-        Ok(tokio::time::timeout(TIME, connection).await.context("the request took too long")??)
+        serve_one(stream, |request| self.answer(request)).await
     }
 
-    async fn answer(&self, request: Request<Incoming>) -> Result<Response<Full<Bytes>>, Infallible> {
+    async fn answer(&self, request: Request<Incoming>) -> Reply {
         let path = request.uri().path().to_owned();
         let (status, answer) = match self.handle(&path, request).await {
             Ok(Some(answer)) => (StatusCode::OK, answer),
@@ -103,10 +132,7 @@ impl Web {
                 (StatusCode::BAD_REQUEST, Answer { kind: "text/plain", body: "Error".into() })
             }
         };
-        let mut response = Response::new(Full::new(answer.body));
-        *response.status_mut() = status;
-        response.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static(answer.kind));
-        Ok(response)
+        Ok(reply(status, answer))
     }
 
     async fn handle(&self, path: &str, request: Request<Incoming>) -> anyhow::Result<Option<Answer>> {
