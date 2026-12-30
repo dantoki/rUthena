@@ -1,0 +1,628 @@
+//! Runs NPC scripts: clicks, touch areas, events, timers, and dialogues that
+//! wait for the player.
+
+use std::sync::Arc;
+
+use rudolf_data::Mob;
+use rudolf_plugins::Hook;
+use rudolf_protocol::client::MapRequest;
+use rudolf_protocol::play;
+use rudolf_protocol::server::{self, Look, Vanish};
+use rudolf_protocol::{Bytes, Pos};
+use rudolf_script::{Program, Stop, Thread, Value, VarRef};
+use tracing::warn;
+
+use crate::map::{Effect, Map, NpcChange, sees};
+use crate::npc::{FIRST_ID, Kind, Npc};
+use crate::pc::Player;
+use crate::script::ScriptHost;
+
+/// An NPC's label that is to be run.
+#[derive(Clone)]
+pub struct Event {
+    pub npc: Arc<Npc>,
+    pub label: u32,
+}
+
+/// What a paused script waits for.
+pub(crate) enum Wait {
+    Nothing,
+    Next,
+    /// The script is over once the player closes the window.
+    Close,
+    /// The script carries on after the window closes.
+    CloseThenGo,
+    Menu(Menu),
+    Input {
+        var: VarRef,
+        min: i64,
+        max: i64,
+    },
+    /// `sleep2` and progress bars.
+    Until {
+        due: u64,
+        bar: bool,
+    },
+    /// `sleep`: the script lets go of the player.
+    Alone {
+        due: u64,
+    },
+}
+
+pub(crate) struct Menu {
+    /// For each choice the client shows: its number in the script, and where
+    /// to go for `menu`.
+    pub choices: Vec<(i64, Option<u32>)>,
+    /// Cancelling gives 255 instead of ending the script.
+    pub prompt: bool,
+}
+
+/// A script that has started and not ended.
+pub struct Running {
+    pub(crate) thread: Thread,
+    pub(crate) npc: Arc<Npc>,
+    pub(crate) wait: Wait,
+    /// A dialogue window is open.
+    pub(crate) dialogue: bool,
+}
+
+impl Running {
+    pub(crate) fn new(program: Arc<Program>, label: u32, npc: Arc<Npc>) -> Self {
+        Self { thread: Thread::new(program, label), npc, wait: Wait::Nothing, dialogue: false }
+    }
+}
+
+/// An NPC on its map, with everything about it that can change.
+pub(crate) struct Standing {
+    pub npc: Arc<Npc>,
+    pub pos: Pos,
+    pub dir: u8,
+    name: Option<String>,
+    sprite: Option<u16>,
+    enabled: bool,
+    hidden: bool,
+    pub cloaked: bool,
+    /// The guild whose flag this is, and the number of its emblem.
+    pub flag: (u32, u16),
+    timer: Timer,
+}
+
+#[derive(Default)]
+struct Timer {
+    /// Milliseconds counted before `since`.
+    counted: u64,
+    since: Option<u64>,
+    /// `OnTimer<ms>` labels in order.
+    labels: Vec<(u64, u32)>,
+}
+
+impl Timer {
+    fn value(&self, now: u64) -> u64 {
+        self.counted + self.since.map_or(0, |since| now.saturating_sub(since))
+    }
+}
+
+impl Standing {
+    pub fn new(npc: Arc<Npc>) -> Self {
+        let label = |(name, pc): (&rudolf_script::Symbol, &u32)| {
+            Some((name.name().strip_prefix("ontimer")?.parse().ok()?, *pc))
+        };
+        let mut labels: Vec<_> = npc.program().into_iter().flat_map(|p| &p.labels).filter_map(label).collect();
+        labels.sort_unstable();
+        Self {
+            pos: npc.pos,
+            dir: npc.dir,
+            name: None,
+            sprite: npc.sprite,
+            enabled: !npc.disabled,
+            hidden: false,
+            cloaked: false,
+            flag: (0, 0),
+            timer: Timer { labels, ..Timer::default() },
+            npc,
+        }
+    }
+
+    pub fn shown_name(&self) -> &str {
+        self.name.as_deref().unwrap_or(self.npc.visible_name())
+    }
+
+    pub fn visible_to(&self, player: &Player) -> bool {
+        let cloaked = player.cloaks.get(&self.npc.id).map_or(self.cloaked, |shown| !shown);
+        self.enabled && !self.hidden && !cloaked
+    }
+
+    pub fn look(&self) -> Option<Bytes> {
+        let name = self.shown_name().as_bytes();
+        Some(match self.npc.kind {
+            Kind::Portal { .. } => server::warp_portal(self.npc.id, self.npc.shown.as_bytes(), self.pos),
+            _ => play::npc(self.npc.id, self.sprite?, name, self.flag, Look::Idle { pos: self.pos, dir: self.dir }),
+        })
+    }
+
+    pub fn timer_value(&self, now: u64) -> u64 {
+        self.timer.value(now)
+    }
+
+    pub fn timer_count(&self) -> usize {
+        self.timer.labels.len()
+    }
+}
+
+impl Map {
+    /// Runs a script until it ends or waits.
+    pub(crate) fn run_script(&mut self, player: Option<u32>, running: Running, now: u64) {
+        let Running { mut thread, npc, dialogue, .. } = running;
+        let mut host = ScriptHost { map: self, now, player, npc: npc.clone(), wait: Wait::Nothing, dialogue };
+        let result = thread.run(&mut host);
+        let ScriptHost { player, wait, dialogue, .. } = host;
+        let mut running = Running { thread, npc, wait, dialogue };
+        let ended = match result {
+            Ok(Stop::Waiting) => false,
+            Ok(Stop::Ended) => true,
+            Err(e) => {
+                // Once is enough; players could fill the log otherwise.
+                if self.game.note_problem(&e.to_string()) {
+                    warn!("{e}");
+                }
+                if let Some(player) = player.and_then(|id| self.players.get(&id)) {
+                    player.tell("This needs something the server cannot do yet.");
+                }
+                true
+            }
+        };
+        if let Wait::Alone { due } = running.wait
+            && !ended
+        {
+            running.dialogue = false;
+            self.sleeping.push((due, running));
+            return;
+        }
+        let Some(player) = player.and_then(|id| self.players.get_mut(&id)) else {
+            // Without a player, only time can wake a script.
+            if let Wait::Until { due, .. } = running.wait
+                && !ended
+            {
+                self.sleeping.push((due, running));
+            }
+            return;
+        };
+        player.sync(&self.game.data);
+        if ended {
+            if !running.dialogue {
+                return;
+            }
+            player.send(play::wait_close(running.npc.id));
+            running.wait = Wait::Close;
+        }
+        player.script = Some(running);
+    }
+
+    /// Gives a waiting script its answer and lets it carry on.
+    fn resume(&mut self, id: u32, mut running: Running, value: Value, now: u64) {
+        running.thread.resume(value);
+        self.run_script(Some(id), running, now);
+    }
+
+    pub(crate) fn click(&mut self, id: u32, npc: u32, now: u64) {
+        let Some(player) = self.players.get_mut(&id) else {
+            return;
+        };
+        let near = |s: &&Standing| s.sprite.is_some() && sees(s.pos, player.saved.pos) && s.visible_to(player);
+        let Some(npc) = self.npcs.get(&npc).filter(near).map(|s| s.npc.clone()) else {
+            return;
+        };
+        match &npc.kind {
+            Kind::Portal { .. } => {}
+            Kind::Shop(_) if self.engine.rules.is_some() => self.click_shop(id, npc.id),
+            Kind::Shop(_) => {
+                player.shop = Some(npc.id);
+                player.send(play::shop_choice(npc.id));
+            }
+            Kind::Script(program) => {
+                let running = Running::new(program.clone(), 0, npc.clone());
+                self.stop_walk(id);
+                self.run_script(Some(id), running, now);
+            }
+        }
+    }
+
+    /// Handles the player's answer to a dialogue.
+    pub(crate) fn answer(&mut self, id: u32, request: MapRequest, now: u64) {
+        let Some(player) = self.players.get_mut(&id) else {
+            return;
+        };
+        let Some(mut running) = player.script.take() else {
+            return;
+        };
+        let about = match &request {
+            MapRequest::NpcNext { id }
+            | MapRequest::NpcClose { id }
+            | MapRequest::NpcMenu { id, .. }
+            | MapRequest::NpcNumber { id, .. }
+            | MapRequest::NpcText { id, .. } => *id,
+            _ => running.npc.id,
+        };
+        if about != running.npc.id {
+            player.script = Some(running);
+            return;
+        }
+        let wait = std::mem::replace(&mut running.wait, Wait::Nothing);
+        match (wait, request) {
+            (Wait::Next, MapRequest::NpcNext { .. }) => self.resume(id, running, Value::Int(0), now),
+            (Wait::Close, MapRequest::NpcClose { .. }) => {}
+            (Wait::CloseThenGo, MapRequest::NpcClose { .. }) => {
+                running.dialogue = false;
+                self.resume(id, running, Value::Int(0), now);
+            }
+            (Wait::Menu(menu), MapRequest::NpcMenu { choice, .. }) => {
+                const CANCEL: u8 = u8::MAX;
+                if choice == CANCEL {
+                    if menu.prompt {
+                        self.resume(id, running, Value::Int(CANCEL.into()), now);
+                    }
+                    // Otherwise the script ends; the client closed the window.
+                    return;
+                }
+                let Some((number, label)) = usize::from(choice).checked_sub(1).and_then(|c| menu.choices.get(c)) else {
+                    running.wait = Wait::Menu(menu); // not one of the choices
+                    player.script = Some(running);
+                    return;
+                };
+                player.temp.set(VarRef::named("@menu", 0, 0), Value::Int(*number));
+                if let Some(label) = label {
+                    running.thread.jump(*label);
+                }
+                self.resume(id, running, Value::Int(*number), now);
+            }
+            (Wait::Input { var, min, max }, MapRequest::NpcNumber { value, .. }) if !var.text => {
+                let value = i64::from(value);
+                self.input(id, running, var, Value::Int(value.min(max).max(min)), value, (min, max), now);
+            }
+            (Wait::Input { var, min, max }, MapRequest::NpcText { text, .. }) if var.text => {
+                let len = text.len() as i64;
+                let text = Value::text(String::from_utf8_lossy(&text));
+                self.input(id, running, var, text, len, (min, max), now);
+            }
+            (Wait::Until { due, bar: true }, MapRequest::ProgressDone) if due <= now + 500 => {
+                self.resume(id, running, Value::Int(0), now);
+            }
+            (wait, _) => {
+                running.wait = wait;
+                player.script = Some(running);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn input(
+        &mut self,
+        id: u32,
+        mut running: Running,
+        var: VarRef,
+        value: Value,
+        size: i64,
+        (min, max): (i64, i64),
+        now: u64,
+    ) {
+        let npc = running.npc.clone();
+        let mut host = ScriptHost { map: self, now, player: Some(id), npc, wait: Wait::Nothing, dialogue: true };
+        if let Err(e) = running.thread.write(&mut host, var, value) {
+            warn!("input: {e}");
+            return;
+        }
+        let outside = i64::from(size > max) - i64::from(size < min);
+        self.resume(id, running, Value::Int(outside), now);
+    }
+
+    /// Ends whatever the player is doing with an NPC.
+    pub(crate) fn close_script(&mut self, id: u32) {
+        let Some(player) = self.players.get_mut(&id) else {
+            return;
+        };
+        if let Some(running) = player.script.take()
+            && running.dialogue
+        {
+            player.send(play::wait_close(running.npc.id));
+        }
+    }
+
+    /// Walking away from a progress bar cancels it.
+    pub(crate) fn cancel_progress(&mut self, id: u32) {
+        if let Some(player) = self.players.get_mut(&id)
+            && matches!(player.script.as_ref().map(|s| &s.wait), Some(Wait::Until { bar: true, .. }))
+        {
+            player.script = None;
+            player.send(play::progress_cancelled());
+        }
+    }
+
+    // Events
+
+    /// Runs an event with this player attached on the next tick, or after what
+    /// the player is doing now. Never at once, so scripts cannot pile up.
+    pub(crate) fn player_event(&mut self, id: u32, event: Event) {
+        const MOST: usize = 256;
+        if let Some(player) = self.players.get_mut(&id).filter(|p| p.events.len() < MOST) {
+            player.events.push_back(event);
+        }
+    }
+
+    pub(crate) fn player_events(&mut self, id: u32, label: &str) {
+        let game = self.game.clone();
+        for (npc, label) in game.npcs.listeners(label) {
+            self.player_event(id, Event { npc: npc.clone(), label: *label });
+        }
+    }
+
+    fn next_event(&mut self, id: u32, now: u64) {
+        let idle = self.players.get_mut(&id).filter(|p| p.loaded && p.script.is_none());
+        if let Some(event) = idle.and_then(|p| p.events.pop_front())
+            && let Some(program) = event.npc.program().cloned()
+        {
+            self.run_script(Some(id), Running::new(program, event.label, event.npc), now);
+        }
+    }
+
+    pub(crate) fn killed_event(&mut self, event: Option<Arc<str>>, killer: Option<u32>, mob: &Mob) {
+        if let Some(player) = killer.and_then(|id| self.players.get_mut(&id)) {
+            player.killed = mob.id;
+        }
+        let game = self.game.clone();
+        match (event, killer) {
+            (Some(event), killer) => {
+                let Some((npc, label)) = game.npc_event(&event) else {
+                    return;
+                };
+                let event = Event { npc: npc.clone(), label };
+                match killer {
+                    Some(id) => self.player_event(id, event),
+                    None => self.events.push_back(event),
+                }
+            }
+            (None, Some(id)) => self.player_events(id, "OnNPCKillEvent"),
+            (None, None) => {}
+        }
+    }
+
+    /// Runs this label of every NPC on the map at once.
+    pub(crate) fn run_label(&mut self, label: &str, now: u64) {
+        let listens = |npc: &Arc<Npc>| Some(Event { npc: npc.clone(), label: npc.label(label)? });
+        let mut events: Vec<Event> = self.npcs.values().filter_map(|s| listens(&s.npc)).collect();
+        events.sort_unstable_by_key(|e| e.npc.id);
+        for event in events {
+            if let Some(program) = event.npc.program().cloned() {
+                self.run_script(None, Running::new(program, event.label, event.npc), now);
+            }
+        }
+    }
+
+    /// Runs logout scripts. They cannot wait for anything.
+    pub(crate) fn farewell(&mut self, id: u32, now: u64) {
+        let game = self.game.clone();
+        if !self.players.get(&id).is_some_and(|p| p.greeted) {
+            return;
+        }
+        self.clock = now;
+        self.after(Hook::AfterLogout, &[id], "");
+        for (npc, label) in game.npcs.listeners("OnPCLogoutEvent") {
+            if let Some(player) = self.players.get_mut(&id) {
+                player.script = None;
+            }
+            if let Some(program) = npc.program().cloned() {
+                self.run_script(Some(id), Running::new(program, *label, npc.clone()), now);
+            }
+        }
+        // The player is leaving, so warps and the like no longer matter.
+        self.effects.retain(
+            |e| !matches!(e, Effect::Warp { account_id, .. } | Effect::Leave { account_id, .. } if *account_id == id),
+        );
+    }
+
+    /// Continues scripts whose time has come and starts queued events.
+    pub(crate) fn run_events(&mut self, now: u64) {
+        let mut due = Vec::new();
+        let mut index = 0;
+        while index < self.sleeping.len() {
+            if self.sleeping[index].0 <= now {
+                due.push(self.sleeping.swap_remove(index).1);
+            } else {
+                index += 1;
+            }
+        }
+        for mut running in due {
+            running.thread.resume(Value::Int(0));
+            self.run_script(None, running, now);
+        }
+        // Events raised while these run wait for the next tick, so two that
+        // call each other cannot stall the map.
+        for event in std::mem::take(&mut self.events) {
+            if let Some(program) = event.npc.program().cloned() {
+                self.run_script(None, Running::new(program, event.label, event.npc), now);
+            }
+        }
+        for id in self
+            .players
+            .values()
+            .filter(|p| p.timers.iter().any(|(at, _)| *at <= now))
+            .map(Player::id)
+            .collect::<Vec<_>>()
+        {
+            self.run_player_timers(id, now);
+        }
+        let awake = |p: &&Player| match &p.script {
+            Some(running) => matches!(running.wait, Wait::Until { due, bar: false } if due <= now),
+            None => p.loaded && !p.events.is_empty(),
+        };
+        let ids: Vec<u32> = self.players.values().filter(awake).map(Player::id).collect();
+        for id in ids {
+            match self.players.get_mut(&id).and_then(|p| p.script.take()) {
+                Some(running) => self.resume(id, running, Value::Int(0), now),
+                None => self.next_event(id, now),
+            }
+        }
+    }
+
+    /// `addtimer`.
+    fn run_player_timers(&mut self, id: u32, now: u64) {
+        let game = self.game.clone();
+        let Some(player) = self.players.get_mut(&id) else {
+            return;
+        };
+        let (due, later) = std::mem::take(&mut player.timers).into_iter().partition(|(at, _)| *at <= now);
+        player.timers = later;
+        let due: Vec<(u64, String)> = due;
+        for (_, event) in due {
+            if let Some((npc, label)) = game.npc_event(&event) {
+                self.player_event(id, Event { npc: npc.clone(), label });
+            }
+        }
+    }
+
+    pub(crate) fn run_timers(&mut self, now: u64) {
+        if self.timers.is_empty() {
+            return;
+        }
+        let ids: Vec<u32> = self.timers.iter().copied().collect();
+        for id in ids {
+            let Some(standing) = self.npcs.get_mut(&id) else {
+                self.timers.remove(&id);
+                continue;
+            };
+            let timer = &mut standing.timer;
+            let (before, value) = (timer.counted, timer.value(now));
+            for (_, label) in timer.labels.iter().filter(|(at, _)| (before..value).contains(at)) {
+                self.events.push_back(Event { npc: standing.npc.clone(), label: *label });
+            }
+            timer.counted = value;
+            timer.since = Some(now);
+            if timer.labels.last().is_none_or(|(at, _)| *at < value) {
+                self.timers.remove(&id);
+                timer.since = None;
+            }
+        }
+    }
+
+    // Changes to NPCs
+
+    /// Shows the emblem of a guild on a flag.
+    pub(crate) fn hoist(&mut self, id: u32, flag: (u32, u16)) {
+        let Some(standing) = self.npcs.get_mut(&id).filter(|s| s.flag != flag) else {
+            return;
+        };
+        standing.flag = flag;
+        let packet = play::emblem(id, flag.0, flag.1);
+        let Some(standing) = self.npcs.get(&id) else {
+            return;
+        };
+        self.near(standing.pos).filter(|p| standing.visible_to(p)).for_each(|p| p.send(packet.clone()));
+    }
+
+    pub(crate) fn change_npc(&mut self, id: u32, change: NpcChange, now: u64) {
+        if let NpcChange::Flag(guild) = change {
+            let emblem = if guild == 0 { 0 } else { self.emblem_of(guild) };
+            return self.hoist(id, (guild, emblem));
+        }
+        let Some(standing) = self.npcs.get(&id) else {
+            return;
+        };
+        let old = standing.pos;
+        let seen = |map: &Self, pos: Pos| -> Vec<u32> {
+            let Some(s) = map.npcs.get(&id) else {
+                return vec![];
+            };
+            map.near(pos).filter(|p| s.visible_to(p)).map(Player::id).collect()
+        };
+        let before = seen(self, old);
+        let Some(standing) = self.npcs.get_mut(&id) else {
+            return;
+        };
+        let mut redraw = false;
+        match change {
+            NpcChange::Enable(on) => {
+                standing.enabled = on;
+                standing.hidden &= !on;
+            }
+            NpcChange::Hide(on) => standing.hidden = on,
+            NpcChange::Cloak(on) => standing.cloaked = on,
+            NpcChange::Look { name, sprite } => {
+                standing.name = name.or(standing.name.take());
+                standing.sprite = sprite.or(standing.sprite);
+                redraw = true;
+            }
+            NpcChange::Move(pos, dir) => {
+                standing.pos = pos;
+                standing.dir = dir.unwrap_or(standing.dir);
+                self.npc_grid.shift(id, old, pos);
+                redraw = true;
+            }
+            NpcChange::StartTimer { from } => {
+                if let Some(from) = from {
+                    standing.timer.counted = from;
+                }
+                standing.timer.since = Some(now);
+                self.timers.insert(id);
+            }
+            NpcChange::StopTimer => {
+                standing.timer.counted = standing.timer.value(now);
+                standing.timer.since = None;
+                self.timers.remove(&id);
+            }
+            NpcChange::SetTimer(value) => {
+                standing.timer.counted = value;
+                standing.timer.since = standing.timer.since.map(|_| now);
+            }
+            NpcChange::Flag(_) => {}
+            NpcChange::Remove => {
+                standing.enabled = false;
+                standing.timer.since = None;
+                self.timers.remove(&id);
+            }
+        }
+        let pos = standing.pos;
+        let after = seen(self, pos);
+        let look = self.npcs.get(&id).and_then(Standing::look);
+        for p in before.iter().filter(|p| redraw || !after.contains(p)).filter_map(|p| self.players.get(p)) {
+            p.send(server::vanish(id, Vanish::OutOfSight));
+        }
+        if let Some(look) = look {
+            for p in after.iter().filter(|p| redraw || !before.contains(p)).filter_map(|p| self.players.get(p)) {
+                p.send(look.clone());
+            }
+        }
+        // Someone may already stand where it appeared.
+        if self.touchable.contains(&id) {
+            for p in after {
+                if !before.contains(&p) && self.players.get(&p).is_some_and(|p| p.walk.is_none()) {
+                    self.touch(p);
+                }
+            }
+        }
+    }
+
+    /// Shows or hides an NPC for one player.
+    pub(crate) fn cloak_for(&mut self, player: u32, npc: u32, shown: bool) {
+        let (Some(p), Some(s)) = (self.players.get_mut(&player), self.npcs.get(&npc)) else {
+            return;
+        };
+        let before = s.visible_to(p);
+        p.cloaks.insert(npc, shown);
+        let after = s.visible_to(p);
+        if before == after || !sees(p.pos(), s.pos) {
+            return;
+        }
+        if !after {
+            p.send(server::vanish(npc, Vanish::OutOfSight));
+        } else if let Some(look) = s.look() {
+            p.send(look);
+        }
+        if after && self.touchable.contains(&npc) {
+            self.touch(player);
+        }
+    }
+}
+
+/// Whether an NPC exists in the world or only lends its id to item scripts.
+pub(crate) fn is_real(npc: &Npc) -> bool {
+    npc.id != FIRST_ID
+}

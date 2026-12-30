@@ -1,0 +1,6 @@
+// `luck_of` comes from the plugin.
+prontera,150,185,4	script	Lucky Lou#lucky	4_M_04,{
+	mes "[Lucky Lou]";
+	mes "After " + luck_of() + " more monsters, one drops all it has.";
+	close;
+}

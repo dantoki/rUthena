@@ -1,0 +1,11 @@
+name = "lucky-drops"
+version = "1.0.0"
+description = "Sample: a command, a changed drop, an NPC with its own script command"
+api = 1
+permissions = ["data", "drops", "player.message", "player.read", "scripts", "store"]
+script_commands = ["luck_of"]
+
+[[commands]]
+name = "luck"
+who = "everyone"
+help = "[monsters] - how lucky you are"

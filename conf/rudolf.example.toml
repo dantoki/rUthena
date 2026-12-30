@@ -1,0 +1,41 @@
+# Copy to conf/rudolf.toml and adjust, or let `rudolf setup` do it.
+
+name = "RudolfEmu"
+mode = "renewal"            # or "pre-renewal"; use a separate database for each
+
+# "memory" needs no database and forgets everything on exit. The environment
+# variable RUDOLF_DATABASE replaces this line.
+# database = "mysql://rudolf:password@127.0.0.1/rudolf_renewal"
+database = "memory"
+
+listen = "0.0.0.0"
+# public_ip = "203.0.113.5" # set this when players connect over the internet
+login_port = 6900
+char_port = 6121
+map_port = 5121
+web_port = 8888             # guild emblems and settings of newer clients
+
+workers = 0                 # map threads; 0 = one per core
+character_slots = 15
+pin = true                  # ask for a PIN code at character selection
+delete_delay_hours = 24     # before a character can be deleted
+max_connections = 10000
+max_connections_per_ip = 20
+
+plugin_folder = "plugins"
+
+[plugins]                   # each line enables one plugin and lists what it may do
+# lucky-drops = ["data", "drops", "player.message", "player.read", "scripts", "store"]
+
+[rates]                     # in percent; 100 is the official rate
+base_exp = 100
+job_exp = 100
+drop = 100
+death_penalty = 1           # percent of the next level lost by dying
+
+[start]                     # for new characters
+map = "prontera"
+x = 156
+y = 191
+zeny = 0
+items = [{ id = 1201, worn = true }, { id = 2301, worn = true }]

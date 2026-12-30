@@ -1,0 +1,68 @@
+[workspace]
+resolver = "3"
+members = ["src/*", "tools/bot", "tools/import", "tools/migrate"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.dependencies]
+anyhow = "1"
+bytes = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "macros", "signal"] }
+tracing = "0.1"
+# Every twelfth version gets security fixes for two years; 48 is one of them.
+wasmtime = { version = "48", default-features = false, features = ["anyhow", "cranelift", "runtime", "std"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# What is shipped: slower to build, faster to run, and small.
+[profile.dist]
+inherits = "release"
+debug = false
+strip = true
+lto = "fat"
+codegen-units = 1
+
+# Enough for readable backtraces, and much quicker to build and link.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+debug = "line-tables-only"
+
+# Reading a million lines of tables and scripts takes long without this.
+[profile.dev.package.rudolf-data]
+opt-level = 2
+
+# Compiles the plugins when the server starts.
+[profile.dev.package.cranelift-codegen]
+opt-level = 2
+
+[profile.dev.package.regalloc2]
+opt-level = 2
+
+[profile.dev.package.rudolf-cpp]
+opt-level = 2
+
+# The rules run inside of it.
+[profile.dev.package.rudolf-map]
+opt-level = 1
+
+[profile.dev.package.rudolf-script]
+opt-level = 2
+
+# Compares thousands of files.
+[profile.dev.package.rudolf-import]
+opt-level = 2
+
+[profile.dev.package.md-5]
+opt-level = 2

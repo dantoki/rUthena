@@ -1,0 +1,17 @@
+[package]
+name = "rudolf-script"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+rand = "0.10"
+thiserror.workspace = true

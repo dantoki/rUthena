@@ -1,0 +1,7 @@
+# Entries here change those of the same id, or add new ones. Drops are added to
+# the monster's own; with `Index` they replace one, counted from 0.
+Body:
+  - Id: 1002
+    Drops:
+      - Item: Red_Potion
+        Rate: 500

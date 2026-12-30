@@ -1,0 +1,31 @@
+[package]
+name = "rudolf-map"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+serde_json = "1"
+anyhow.workspace = true
+chrono = "0.4"
+flate2 = "1"
+rand = "0.10"
+rudolf-data = { path = "../data" }
+rudolf-plugins = { path = "../plugins" }
+rudolf-protocol = { path = "../protocol" }
+rudolf-cpp = { path = "../cpp" }
+rudolf-script = { path = "../script" }
+tokio.workspace = true
+tracing.workspace = true
+wasmtime.workspace = true
+
+[dev-dependencies]
+wat = "1"
+tracing-subscriber.workspace = true

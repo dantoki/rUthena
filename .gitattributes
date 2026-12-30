@@ -1,0 +1,3 @@
+# Other line endings give the table updates other checksums.
+*.sql text eol=lf
+*.sh text eol=lf

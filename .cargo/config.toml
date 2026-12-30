@@ -1,0 +1,4 @@
+# Linking with the linker that comes with Rust takes a fraction of the time.
+# Linux uses it by itself.
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"

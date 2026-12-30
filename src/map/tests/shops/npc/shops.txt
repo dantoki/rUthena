@@ -1,0 +1,7 @@
+// One shop of each kind, for the tests of the rules.
+-	shop	TestZeny	-1,501:100,1101:-1
+prt_fild08,60,60,4	shop	TestNear	53,yes,501:100
+-	cashshop	TestCash	-1,501:20
+-	itemshop	TestItems	-1,909,501:2,1101:3
+-	pointshop	TestPoints	-1,#TESTPOINTS,501:5
+-	marketshop	TestMarket	-1,501:100:10,1101:50:-1

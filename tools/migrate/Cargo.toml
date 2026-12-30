@@ -1,0 +1,26 @@
+[package]
+name = "rudolf-migrate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+rudolf-common = { path = "../../src/common" }
+rudolf-data = { path = "../../src/data" }
+rudolf-map = { path = "../../src/map" }
+rudolf-plugins = { path = "../../src/plugins" }
+rudolf-protocol = { path = "../../src/protocol" }
+rudolf-script = { path = "../../src/script" }
+rudolf-import = { path = "../import" }
+serde_json = "1"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "mysql", "migrate", "macros"] }
+tokio.workspace = true
+tracing.workspace = true

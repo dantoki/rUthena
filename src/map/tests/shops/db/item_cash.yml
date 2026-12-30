@@ -1,0 +1,10 @@
+# What the button of the client sells in tests.
+Header:
+  Type: ITEM_CASH_DB
+  Version: 1
+
+Body:
+  - Tab: New
+    Items:
+      - Item: Red_Potion
+        Price: 10

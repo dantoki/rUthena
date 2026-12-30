@@ -1,0 +1,426 @@
+//! What all maps share: parties, guilds, letters, pets, castles, famous
+//! players and who is online. rAthena has a second server for these; its code
+//! runs here, on one thread that answers the maps.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+use rudolf_cpp::{Error, Host, Json, Node, Obj, Program, Result, State, Value};
+use rudolf_protocol::Bytes;
+use rudolf_protocol::server::Character;
+use tracing::{debug, error, warn};
+
+use super::names::{self, Native, native};
+use crate::worker::{Changes, Record};
+
+/// Guilds that gained experience and the like are written this often.
+const SAVE_EVERY: Duration = Duration::from_secs(5);
+const OLD_LETTERS_EVERY: Duration = Duration::from_secs(600);
+
+/// A character, online or not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Person {
+    pub id: u32,
+    pub account_id: u32,
+    pub name: Vec<u8>,
+    pub male: bool,
+    pub job: u16,
+    pub level: u16,
+    pub party: u32,
+    pub guild: u32,
+}
+
+impl Person {
+    pub fn of(c: &Character) -> Self {
+        Self {
+            id: c.id,
+            account_id: c.account_id,
+            name: c.name.clone(),
+            male: c.male,
+            job: c.job,
+            level: c.base_level,
+            party: c.party,
+            guild: c.guild,
+        }
+    }
+}
+
+pub(crate) enum Message {
+    /// rAthena's packet to its character server, and the number of the map.
+    Packet {
+        from: u16,
+        bytes: Vec<u8>,
+    },
+    /// Someone is on this map now.
+    Arrived {
+        person: Person,
+        map: u16,
+    },
+    Left(Person),
+    Created(Person),
+    Deleted(u32),
+    /// A map has written a record that is kept here too.
+    Record(Record),
+    Stop,
+}
+
+/// Where an answer goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum To {
+    Map(u16),
+    /// All maps but this one, or all for 0.
+    AllBut(u16),
+}
+
+pub(crate) trait Outside: Send {
+    fn answer(&self, to: To, packet: Bytes);
+    fn save(&self, changes: Changes);
+}
+
+pub(crate) struct Hub {
+    program: Arc<Program>,
+    state: State,
+    outside: Box<dyn Outside>,
+    records: HashMap<String, BTreeMap<u32, Arc<str>>>,
+    /// Parties and guilds by name, in lower case.
+    names: HashMap<(String, Vec<u8>), u32>,
+    /// Records that changed while the current message was handled.
+    changed: BTreeMap<(String, u32), Option<Arc<str>>>,
+    people: HashMap<u32, Person>,
+    people_by_name: HashMap<Vec<u8>, u32>,
+    /// The map of everyone who is online.
+    places: HashMap<u32, u16>,
+    started: Instant,
+    pub(super) problems: HashSet<String>,
+}
+
+fn name_key(name: &[u8]) -> Vec<u8> {
+    name.to_ascii_lowercase()
+}
+
+/// The number of the highest record there was, so none is used twice.
+const LAST: &str = "last";
+
+impl Hub {
+    pub fn new(program: Arc<Program>, records: Vec<Record>, people: Vec<Person>, outside: Box<dyn Outside>) -> Self {
+        let mut hub = Self {
+            state: program.state(),
+            program,
+            outside,
+            records: HashMap::new(),
+            names: HashMap::new(),
+            changed: BTreeMap::new(),
+            people: HashMap::new(),
+            people_by_name: HashMap::new(),
+            places: HashMap::new(),
+            started: Instant::now(),
+            problems: HashSet::new(),
+        };
+        records.into_iter().for_each(|record| hub.keep(record));
+        people.into_iter().for_each(|person| hub.meet(person));
+        hub.rule("host_start", &mut []);
+        hub
+    }
+
+    pub fn run(mut self, inbox: Receiver<Message>) {
+        let mut next_save = Instant::now() + SAVE_EVERY;
+        let mut next_letters = Instant::now();
+        loop {
+            let message = match inbox.recv_timeout(next_save.saturating_duration_since(Instant::now())) {
+                Ok(message) => Some(message),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => Some(Message::Stop),
+            };
+            let stop = matches!(message, Some(Message::Stop));
+            if let Some(message) = message
+                && catch_unwind(AssertUnwindSafe(|| self.handle(message))).is_err()
+            {
+                error!("a request about parties, guilds or letters crashed");
+            }
+            let now = Instant::now();
+            if stop || now >= next_save {
+                next_save = now + SAVE_EVERY;
+                self.save();
+            }
+            if now >= next_letters {
+                next_letters = now + OLD_LETTERS_EVERY;
+                self.rule("host_old_letters", &mut []);
+            }
+            self.finish();
+            if stop {
+                return;
+            }
+        }
+    }
+
+    /// Notes what guilds changed since the last time.
+    pub fn save(&mut self) {
+        self.rule("host_save", &mut []);
+        self.state.collect(std::iter::empty());
+    }
+
+    /// Writes what changed.
+    pub fn finish(&mut self) {
+        let changed = std::mem::take(&mut self.changed);
+        if !changed.is_empty() {
+            let records = changed.into_iter().map(|((kind, id), data)| Record { kind, id, data }).collect();
+            self.outside.save(Changes { players: vec![], records });
+        }
+    }
+
+    pub fn handle(&mut self, message: Message) {
+        match message {
+            Message::Packet { from, bytes } => {
+                let program = self.program.clone();
+                let Ok(Value::Obj(buffer)) = program.global(self, "packet_in") else { return };
+                if let Some(Node::List { values, .. }) = self.state.store.node_mut(buffer) {
+                    *values = bytes.iter().map(|b| Value::Int((*b).into())).collect();
+                }
+                self.rule("host_packet", &mut [Value::Int(from.into())]);
+            }
+            Message::Arrived { person, map } => {
+                let args = [person.id, person.party, person.guild].map(|n| Value::Int(n.into()));
+                let first = self.places.insert(person.id, map).is_none();
+                self.meet(person);
+                if first {
+                    self.rule("host_online", &mut args.clone());
+                }
+            }
+            Message::Left(person) => {
+                let args = [person.id, person.account_id, person.party, person.guild].map(|n| Value::Int(n.into()));
+                self.places.remove(&person.id);
+                self.meet(person);
+                self.rule("host_offline", &mut args.clone());
+            }
+            Message::Created(person) => self.meet(person),
+            Message::Deleted(id) => {
+                let Some(person) = self.people.get(&id).cloned() else { return };
+                let name = self.program.clone().new_text(self, rudolf_cpp::text_of(&person.name));
+                let [id, account, party, guild] =
+                    [person.id, person.account_id, person.party, person.guild].map(|n| Value::Int(n.into()));
+                self.rule("host_deleted", &mut [id, account, party, guild, name]);
+                self.people_by_name.remove(&name_key(&person.name));
+                self.people.remove(&person.id);
+            }
+            Message::Record(record) => self.keep(record),
+            Message::Stop => {}
+        }
+    }
+
+    fn meet(&mut self, person: Person) {
+        let key = name_key(&person.name);
+        if let Some(old) = self.people.get(&person.id)
+            && name_key(&old.name) != key
+        {
+            self.people_by_name.remove(&name_key(&old.name));
+        }
+        self.people_by_name.insert(key, person.id);
+        self.people.insert(person.id, person);
+    }
+
+    fn rule(&mut self, name: &str, args: &mut [Value]) -> Value {
+        let program = self.program.clone();
+        match program.call(self, name, args) {
+            Ok(value) => value,
+            Err(e) => {
+                self.complain(format!("rules: {e}"));
+                Value::Null
+            }
+        }
+    }
+
+    fn complain(&mut self, problem: String) {
+        const MOST: usize = 1000;
+        if self.problems.len() < MOST && !self.problems.contains(&problem) {
+            warn!("{problem}");
+            self.problems.insert(problem);
+        }
+    }
+
+    // Records
+
+    fn name_in(data: &str) -> Option<Vec<u8>> {
+        let data: Json = serde_json::from_str(data).ok()?;
+        Some(name_key(&rudolf_cpp::bytes_of(data.get("name")?.as_str()?)))
+    }
+
+    fn keep(&mut self, record: Record) {
+        let Record { kind, id, data } = record;
+        let named = kind == "party" || kind == "guild";
+        let old = self.records.get(&kind).and_then(|all| all.get(&id)).cloned();
+        if named && let Some(name) = old.as_deref().and_then(Self::name_in) {
+            self.names.remove(&(kind.clone(), name));
+        }
+        match data {
+            Some(data) => {
+                if named && let Some(name) = Self::name_in(&data) {
+                    self.names.insert((kind.clone(), name), id);
+                }
+                self.records.entry(kind).or_default().insert(id, data);
+            }
+            None => {
+                if let Some(all) = self.records.get_mut(&kind) {
+                    all.remove(&id);
+                }
+            }
+        }
+    }
+
+    fn change(&mut self, kind: String, id: u32, data: Option<Arc<str>>) {
+        let old = self.records.get(&kind).and_then(|all| all.get(&id));
+        if old == data.as_ref() {
+            return;
+        }
+        self.keep(Record { kind: kind.clone(), id, data: data.clone() });
+        self.changed.insert((kind, id), data);
+    }
+
+    /// Each kind has its own number for the last one that was used.
+    fn new_number(&mut self, kind: &str) -> u32 {
+        // A kind keeps its place in this list, as it is also saved by it.
+        const KINDS: [&str; 7] = ["party", "guild", "pet", "homunculus", "mercenary", "elemental", "mail"];
+        let place = KINDS.iter().position(|k| *k == kind).unwrap_or(KINDS.len()) as u32;
+        let last = self.records.get(LAST).and_then(|all| all.get(&place)).and_then(|n| n.parse().ok()).unwrap_or(0);
+        let highest = self.records.get(kind).and_then(|all| all.last_key_value()).map_or(0, |(id, _)| *id);
+        let next = last.max(highest) + 1;
+        self.change(LAST.to_owned(), place, Some(next.to_string().into()));
+        next
+    }
+
+    fn words(&mut self, value: Value) -> Result<String> {
+        self.program.clone().string(self, value)
+    }
+
+    fn deliver(&mut self, to: To, bytes: Vec<u8>) {
+        self.outside.answer(to, bytes.into());
+    }
+}
+
+fn number(args: &[Value], at: usize) -> Result<i64> {
+    args.get(at).copied().unwrap_or(Value::Null).int()
+}
+
+fn object(args: &[Value], at: usize) -> Result<Obj> {
+    args.get(at).copied().unwrap_or(Value::Null).obj()
+}
+
+impl Host for Hub {
+    fn state(&mut self) -> &mut State {
+        &mut self.state
+    }
+
+    fn missing(&mut self, name: &str) -> Result<Value> {
+        self.complain(format!("rules: {name} does nothing yet"));
+        Ok(Value::Null)
+    }
+
+    fn call(&mut self, program: &Program, function: usize, args: &mut [Value]) -> Result<Value> {
+        use Native::*;
+        let int = |at: usize| number(args, at);
+        let id = |at: usize| Ok(u32::try_from(number(args, at)?).unwrap_or(0));
+        let map = |fd: i64| u16::try_from(fd).unwrap_or(0);
+        Ok(match native(function) {
+            Tick => Value::Int(self.started.elapsed().as_millis() as i64),
+            Time => Value::Int(chrono::Utc::now().timestamp()),
+            RecordLoad => {
+                let (kind, id) = (self.words(args[0])?, id(1)?);
+                let Some(data) = self.records.get(&kind).and_then(|all| all.get(&id)).cloned() else {
+                    return Ok(false.into());
+                };
+                let data: Json =
+                    serde_json::from_str(&data).map_err(|e| Error::new(format!("{kind} {id} is damaged: {e}")))?;
+                program.thaw(self, object(args, 2)?, &data)?;
+                true.into()
+            }
+            RecordSave => {
+                let (kind, id) = (self.words(args[0])?, id(1)?);
+                let data = program.freeze(self, object(args, 2)?).to_string();
+                self.change(kind, id, Some(data.into()));
+                Value::Null
+            }
+            RecordDelete => {
+                let (kind, id) = (self.words(args[0])?, id(1)?);
+                self.change(kind, id, None);
+                Value::Null
+            }
+            RecordNew => {
+                let kind = self.words(args[0])?;
+                Value::Int(self.new_number(&kind).into())
+            }
+            RecordFind => {
+                let (kind, name) = (self.words(args[0])?, self.words(args[1])?);
+                let key = (kind, name_key(&rudolf_cpp::bytes_of(&name)));
+                Value::Int(self.names.get(&key).copied().unwrap_or(0).into())
+            }
+            RecordList => {
+                let kind = self.words(args[0])?;
+                let ids = self.records.get(&kind).into_iter().flat_map(|all| all.keys());
+                let ids = ids.map(|id| Value::Int((*id).into())).collect();
+                if let Some(Node::List { values, .. }) = self.state.store.node_mut(object(args, 1)?) {
+                    *values = ids;
+                }
+                Value::Null
+            }
+            PersonFind => {
+                let name = rudolf_cpp::bytes_of(&self.words(args[0])?);
+                Value::Int(self.people_by_name.get(&name_key(&name)).copied().unwrap_or(0).into())
+            }
+            PersonGet => {
+                let Some(person) = self.people.get(&id(0)?).cloned() else { return Ok(false.into()) };
+                let into = args[1];
+                let place = self.places.get(&person.id).copied().unwrap_or(0);
+                for (field, value) in [
+                    ("char_id", person.id),
+                    ("account_id", person.account_id),
+                    ("class_", person.job.into()),
+                    ("level", person.level.into()),
+                    ("server", place.into()),
+                ] {
+                    let field = program.name(field).ok_or_else(|| Error::new("no such field"))?;
+                    program.set(self, into, field, Value::Int(value.into()))?;
+                }
+                let name = program.name("name").ok_or_else(|| Error::new("no such field"))?;
+                let name = program.get(self, into, name)?.obj()?;
+                let text = program.new_text(self, rudolf_cpp::text_of(&person.name));
+                program.fill(self, name, text)?;
+                true.into()
+            }
+            SendBuffer => {
+                let (to, length) = (int(0)?, int(1)?.clamp(0, 1 << 16) as usize);
+                let buffer = program.global(self, "packet_out")?;
+                let bytes = program.bytes(self, buffer, length)?;
+                self.deliver(if to > 0 { To::Map(map(to)) } else { To::AllBut(0) }, bytes);
+                Value::Int(0)
+            }
+            SendToMap | SendToAll | SendToOthers => {
+                let whole = usize::from(native(function) != SendToAll);
+                let bytes = program.bytes(self, args[whole], int(whole + 1)?.clamp(0, 1 << 16) as usize)?;
+                let to = match native(function) {
+                    SendToAll => To::AllBut(0),
+                    SendToMap if int(0)? <= 0 => return Ok(Value::Int(0)),
+                    SendToMap => To::Map(map(int(0)?)),
+                    _ => To::AllBut(map(int(0)?)),
+                };
+                self.deliver(to, bytes);
+                Value::Int(1)
+            }
+            // Everything that waits for a time is looked at in `run`.
+            AddTimer | AddTimerInterval | DeleteTimer => Value::Int(-1),
+            IsConnected => (int(0)? > 0).into(),
+            ShowError | ShowWarning | ShowFatal => {
+                let text = program.format(self, args)?;
+                warn!("the hub's rules say: {}", text.trim());
+                Value::Null
+            }
+            ShowInfo | ShowStatus | ShowDebug => {
+                let text = program.format(self, args)?;
+                debug!("{}", text.trim());
+                Value::Null
+            }
+            _ => return Err(Error::new(format!("{} needs a map", names::name(function)))),
+        })
+    }
+}

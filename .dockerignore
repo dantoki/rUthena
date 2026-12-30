@@ -1,0 +1,9 @@
+*
+!Cargo.toml
+!Cargo.lock
+!conf/rudolf.example.toml
+!sql-files
+!src
+!tools
+tools/deploy
+**/target

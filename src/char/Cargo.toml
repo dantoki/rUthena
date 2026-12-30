@@ -1,0 +1,21 @@
+[package]
+name = "rudolf-char"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "char.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+rand = "0.10"
+rudolf-common = { path = "../common" }
+rudolf-map = { path = "../map" }
+rudolf-protocol = { path = "../protocol" }
+tokio.workspace = true
+tracing.workspace = true

@@ -1,0 +1,22 @@
+[package]
+name = "rudolf-bot"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "rudolf-bot"
+path = "main.rs"
+
+[lib]
+path = "lib.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap = { version = "4", features = ["derive"] }
+rudolf-protocol = { path = "../../src/protocol" }
+tokio.workspace = true

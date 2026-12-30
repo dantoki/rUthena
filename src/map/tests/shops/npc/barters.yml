@@ -1,0 +1,38 @@
+Header:
+  Type: BARTER_DB
+  Version: 2
+
+Body:
+  - Name: TestBarter
+    Items:
+      - Index: 0
+        Item: Red_Potion
+        RequiredItems:
+          - Index: 0
+            Item: Jellopy
+            Amount: 3
+      - Index: 1
+        Item: Sword
+        Stock: 2
+        RequiredItems:
+          - Index: 0
+            Item: Jellopy
+            Amount: 2
+  - Name: TestExtended
+    Map: prt_fild08
+    X: 40
+    Y: 60
+    Direction: South
+    Sprite: 4_M_01
+    Items:
+      - Index: 0
+        Item: Sword
+        Zeny: 100
+        Refine: 3
+        RequiredItems:
+          - Index: 0
+            Item: Jellopy
+            Amount: 2
+          - Index: 1
+            Item: Sword
+            Refine: 1

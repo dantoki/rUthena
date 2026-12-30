@@ -1,0 +1,57 @@
+# See "Docker" in README.md.
+name: rudolf
+
+services:
+  database:
+    image: mariadb:11.8
+    restart: unless-stopped
+    environment:
+      MARIADB_DATABASE: rudolf
+      MARIADB_USER: rudolf
+      MARIADB_PASSWORD: ${DATABASE_PASSWORD:?copy .env.example to .env and set DATABASE_PASSWORD}
+      MARIADB_RANDOM_ROOT_PASSWORD: "1"
+    volumes:
+      - database:/var/lib/mysql
+      - socket:/run/mysqld
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
+  rudolf:
+    build: .
+    image: rudolf
+    restart: unless-stopped
+    init: true
+    # Players are sent to the address they connected to, and limits count per
+    # address. Behind Docker's own network the server would see neither.
+    network_mode: host
+    environment:
+      RUDOLF_DATABASE: mysql://rudolf:${DATABASE_PASSWORD}@localhost/rudolf?socket=/run/mysqld/mysqld.sock
+    volumes:
+      - socket:/run/mysqld
+      # Changes there need a restart, but no new build.
+      - ./conf:/rudolf/conf:ro
+      - ./db:/rudolf/db:ro
+      - ./npc:/rudolf/npc:ro
+      - ./rules:/rudolf/rules:ro
+      - ./plugins:/rudolf/plugins:ro
+    depends_on:
+      database:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "bash", "-c", "</dev/tcp/127.0.0.1/6900"]
+      interval: 10s
+      timeout: 5s
+      start_period: 60s
+    # Saving everyone can wait minutes for a database that is away.
+    stop_grace_period: 12m
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  database:
+  socket:

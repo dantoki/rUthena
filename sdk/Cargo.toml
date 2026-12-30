@@ -1,0 +1,10 @@
+[package]
+name = "rudolf-plugin"
+version = "1.0.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Write plugins for RudolfEmu"
+publish = false
+
+# Built for WebAssembly, so not part of the server's workspace.
+[workspace]

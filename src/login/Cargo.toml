@@ -1,0 +1,20 @@
+[package]
+name = "rudolf-login"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "login.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+rand = "0.10"
+rudolf-common = { path = "../common" }
+rudolf-protocol = { path = "../protocol" }
+tokio.workspace = true
+tracing.workspace = true
