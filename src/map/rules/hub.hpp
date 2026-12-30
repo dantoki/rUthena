@@ -553,6 +553,18 @@ std::vector<host_taken> host_on_the_way;
 void host_put_back(struct host_taken& back) {
 	if (back.zeny <= 0 && back.items.empty())
 		return;
+	// More than a letter holds.
+	if (back.items.size() > MAIL_MAX_ITEM) {
+		struct host_taken rest;
+		rest.mail_id = 0;
+		rest.char_id = back.char_id;
+		rest.zeny = 0;
+		while (back.items.size() > MAIL_MAX_ITEM) {
+			rest.items.push_back(back.items[MAIL_MAX_ITEM]);
+			back.items.erase(back.items.begin() + MAIL_MAX_ITEM);
+		}
+		host_put_back(rest);
+	}
 	struct mail_message msg;
 	bool there = mail_loadmessage(back.mail_id, &msg) && msg.dest_id == back.char_id;
 	if (!there) {
@@ -750,26 +762,73 @@ void mapif_parse_Mail_receiver_check(int32 fd) {
 // goes back like the contents of a letter: what the player cannot take, or all
 // of it if they are not there any more, comes by letter.
 int32 host_returns = 0;
-void host_give_back(int32 fd, uint32 char_id, int32 result, int32 zeny, struct item* item) {
+// The kind says what for: HOST_BACK_AUCTION or that of a deal.
+void host_give_back(uint32 char_id, int32 kind, int32 result, int32 zeny, std::vector<struct item>& items) {
+	struct s_person person;
 	struct host_taken back;
 	back.mail_id = --host_returns;
 	back.char_id = char_id;
 	back.zeny = zeny;
-	int32 size = 20 + sizeof(struct item);
+	for (struct item& item : items)
+		back.items.push_back(item);
+	if (!person_get(char_id, &person) || person.server <= 0) {
+		host_put_back(back);
+		return;
+	}
+	int32 fd = person.server, size = 24 + items.size() * sizeof(struct item);
 	WFIFOHEAD(fd, size);
-	memset(WFIFOP(fd, 0), 0, size);
 	WFIFOW(fd, 0) = 0x3f0b;
 	WFIFOW(fd, 2) = size;
 	WFIFOL(fd, 4) = char_id;
 	WFIFOL(fd, 8) = back.mail_id;
 	WFIFOL(fd, 12) = zeny;
 	WFIFOL(fd, 16) = result;
-	if (item != nullptr) {
-		memcpy(WFIFOP(fd, 20), item, sizeof(struct item));
-		back.items.push_back(*item);
-	}
+	WFIFOL(fd, 20) = kind;
+	for (int32 i = 0; i < items.size(); i++)
+		memcpy(WFIFOP(fd, 24 + i * sizeof(struct item)), &items[i], sizeof(struct item));
 	host_on_the_way.push_back(back);
 	WFIFOSET(fd, size);
+}
+// A deal goes to the map of the shop, which answers with what the customer
+// gets. Until then what they gave is on its way too.
+void host_deal_items(const struct host_deal& deal, std::vector<struct item>& items) {
+	for (int32 i = 0; i < deal.count && deal.items[i].nameid > 0; i++)
+		items.push_back(deal.items[i]);
+}
+void host_deal_asked(int32 fd) {
+	struct host_deal deal;
+	struct host_taken given;
+	struct s_person person;
+	memcpy(&deal, RFIFOP(fd, 4), sizeof(struct host_deal));
+	if (deal.kind == HOST_DEAL_SELL)
+		host_deal_items(deal, given.items);
+	if (!person_get(deal.store_char_id, &person) || person.server <= 0) {
+		host_give_back(deal.char_id, deal.kind, 0, deal.zeny, given.items);
+		return;
+	}
+	deal.number = --host_returns;
+	given.mail_id = deal.number;
+	given.char_id = deal.char_id;
+	given.zeny = deal.zeny;
+	host_on_the_way.push_back(given);
+	int32 size = 4 + sizeof(struct host_deal);
+	WFIFOHEAD(person.server, size);
+	WFIFOW(person.server, 0) = 0x3f12;
+	WFIFOW(person.server, 2) = size;
+	memcpy(WFIFOP(person.server, 4), &deal, sizeof(struct host_deal));
+	WFIFOSET(person.server, size);
+}
+void host_deal_done(int32 fd) {
+	struct host_deal deal;
+	std::vector<struct item> items;
+	memcpy(&deal, RFIFOP(fd, 4), sizeof(struct host_deal));
+	int32 i;
+	ARR_FIND(0, host_on_the_way.size(), i, host_on_the_way[i].mail_id == deal.number);
+	if (i == host_on_the_way.size())
+		return;
+	host_on_the_way.erase(host_on_the_way.begin() + i);
+	host_deal_items(deal, items);
+	host_give_back(deal.char_id, deal.kind, deal.done, deal.zeny, items);
 }
 void auction_save(std::shared_ptr<struct auction_data> auction) {
 	if (auction)
@@ -813,7 +872,9 @@ void host_auctions_end() {
 void mapif_Auction_register(int32 fd, struct auction_data* auction) {
 	if (auction->auction_id == 0) {
 		// The map notes the fee here, see intif_Auction_register in host.hpp.
-		host_give_back(fd, auction->seller_id, 4, auction->timestamp, &auction->item);
+		std::vector<struct item> items;
+		items.push_back(auction->item);
+		host_give_back(auction->seller_id, HOST_BACK_AUCTION, 4, auction->timestamp, items);
 		return;
 	}
 	int32 len = sizeof(struct auction_data) + 4;
@@ -824,7 +885,8 @@ void mapif_Auction_register(int32 fd, struct auction_data* auction) {
 	WFIFOSET(fd, len);
 }
 void mapif_Auction_bid(int32 fd, uint32 char_id, int32 bid, unsigned char result) {
-	host_give_back(fd, char_id, result, bid, nullptr);
+	std::vector<struct item> none;
+	host_give_back(char_id, HOST_BACK_AUCTION, result, bid, none);
 }
 
 // Returns old letters to their senders, and removes what came back.
@@ -1002,6 +1064,8 @@ void host_packet(int32 fd) {
 		case 0x3f08: host_mail_given(fd); break;
 		case 0x3f09: host_bound(fd); break;
 		case 0x3f10: host_pass_on(fd); break;
+		case 0x3f12: host_deal_asked(fd); break;
+		case 0x3f13: host_deal_done(fd); break;
 		default: inter_parse_frommap(fd);
 	}
 }

@@ -159,7 +159,10 @@ pub(super) const INSIDE: [&str; 3] = ["packets_struct.hpp", "clif_packetdb.hpp",
 pub(super) const CLIENT: i64 = 20250716;
 
 /// Functions that ours in host.hpp wrap; there they are called `original_*`.
-const WRAPPED: [(&str, &[&str]); 11] = [
+const WRAPPED: [(&str, &[&str]); 14] = [
+    ("vending", &["vending_openvending(", "vending_closevending(", "vending_purchasereq("]),
+    ("buyingstore", &["buyingstore_create(", "buyingstore_close(", "buyingstore_trade("]),
+    ("searchstore", &["searchstore_click("]),
     ("pc", &["pc_paycash("]),
     ("cashshop", &["cashshop_buylist("]),
     ("npc", &["npc_buylist(", "npc_cashshop_buylist(", "npc_barter_purchase("]),
@@ -273,8 +276,9 @@ pub fn load(source: &Source, names: &Names, rates: Rates) -> anyhow::Result<Rule
     let shared = own("shared.hpp", include_str!("shared.hpp"));
     let host = own("host.hpp", include_str!("host.hpp"));
     let own_commands = own("commands.hpp", include_str!("commands.hpp"));
+    let vendors = own("vendors.hpp", include_str!("vendors.hpp"));
     let battles = own("battleground.hpp", include_str!("battleground.hpp"));
-    files.splice(HEADERS.len()..HEADERS.len(), [shared.clone(), host, battles, own_commands]);
+    files.splice(HEADERS.len()..HEADERS.len(), [shared.clone(), host, battles, vendors, own_commands]);
     let mut defines = vec![("PACKETVER", CLIENT)];
     if source.ruleset == Ruleset::PreRenewal {
         defines.push(("PRERE", 1));

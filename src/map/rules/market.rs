@@ -405,6 +405,236 @@ fn searches(ruleset: Ruleset) {
     assert_eq!((r.amount(2, POTION), r.zeny(1)), (10, RICH + 3000));
 }
 
+/// Shops on other maps, which only the catalogs reach.
+impl Realm {
+    /// Everyone is in the database from the start.
+    fn in_database(&mut self) {
+        for id in self.screens.keys().copied().collect::<Vec<_>>() {
+            let map = self.scene_of(id);
+            let map = &mut self.scenes[map].map;
+            let unit = map.unit(id).unwrap();
+            map.export(id, unit);
+            let saved = self.saved(id).clone();
+            self.database.players.insert(saved.character.id, saved);
+        }
+    }
+
+    /// The shops found, of which there is one at most: account and number.
+    fn search(&mut self, id: u32, kind: u8, item: u32) -> Vec<(u32, u32)> {
+        let scene = self.scene_of(id);
+        let map = &mut self.scenes[scene].map;
+        let sd = map.unit(id).unwrap();
+        let window = map.part(sd, "searchstore").unwrap();
+        map.set(window, "nextquerytime", Value::Int(0));
+        self.screen(id);
+        self.send(id, Packet::new(0x0835).b(kind).l(0).l(0).b(1).b(0).l(item).sized());
+        self.check();
+        let found = self.got(id, 0x0b64);
+        assert!(found.len() <= 1);
+        found.iter().filter(|p| p.len() > 7).map(|p| (number(p, 11), number(p, 7))).collect()
+    }
+
+    fn click(&mut self, id: u32, account: u32, shop: u32, item: u32) -> Vec<Bytes> {
+        self.screen(id);
+        self.send(id, Packet::new(0x083c).l(account).l(shop).l(item));
+        self.check();
+        self.screen(id)
+    }
+
+    /// All zeny of these players and in letters.
+    fn all_zeny(&self) -> i64 {
+        let own: i64 = self.database.players.values().map(|p| i64::from(p.character.zeny)).sum();
+        own + self.letters().iter().map(|l| l.1).sum::<i64>()
+    }
+
+    /// To whom, zeny and how many kinds of items.
+    fn letters(&self) -> Vec<(i64, i64, usize)> {
+        let mail = self.database.records.values().filter(|r| r.kind == "mail").filter_map(|r| r.data.as_deref());
+        mail.map(|text| {
+            let m: serde_json::Value = serde_json::from_str(text).unwrap();
+            let items = m["item"].as_array().into_iter().flatten().filter(|i| i["nameid"].as_i64().unwrap_or(0) > 0);
+            (m["dest_id"].as_i64().unwrap(), m["zeny"].as_i64().unwrap_or(0), items.count())
+        })
+        .collect()
+    }
+
+    /// Sends without waiting for what others make of it.
+    fn begin(&mut self, id: u32, packet: Packet) {
+        let scene = self.scene_of(id);
+        self.scenes[scene].request(id, MapRequest::Other(packet.0));
+    }
+}
+
+fn has(packets: &[Bytes], command: u16) -> bool {
+    packets.iter().any(|p| p[..2] == command.to_le_bytes())
+}
+
+fn purchase(owner: u32, shop: u32, items: &[(u16, u16)]) -> Packet {
+    let packet = Packet::new(0x0801).l(owner).l(shop);
+    items.iter().fold(packet, |p, (slot, amount)| p.w(*amount).w(slot + 2)).sized()
+}
+
+fn far_vendings(ruleset: Ruleset) {
+    let mut r = Realm::new(ruleset);
+    let goods = [POTION, APPLE, JELLOPY, FLUFF, 502, 503, 504];
+    r.merchant(1, &goods.map(|item| (item, 20)));
+    r.join(1, 2, &[]);
+    r.join(1, 3, &[]);
+    r.in_database();
+    r.watched = Some((POTION, vec![]));
+    let wares: Vec<_> = (0..7).map(|slot| (slot, 20, 100)).collect();
+    r.open_shop(1, &wares);
+    // The usual catalog says where a shop is, which works only on its map.
+    r.script(2, "searchstores 20,0,\"all\";");
+    r.check();
+    let (owner, shop) = r.search(2, 0, POTION).first().copied().unwrap_or_else(|| panic!("{}", r.story(2)));
+    assert_eq!(owner, 1);
+    let seen = r.click(2, owner, shop, POTION);
+    assert!(has(&seen, 0x083d) && !has(&seen, 0x0b3d));
+    r.buy(2, owner, shop, &[(0, 1)]);
+    assert_eq!((r.amount(2, POTION), r.zeny(2)), (0, RICH));
+    r.send(2, Packet::new(0x083b));
+
+    // The other one opens it.
+    r.script(2, "searchstores 20,1,\"all\";");
+    r.check();
+    assert_eq!(r.search(2, 0, SWORD), []);
+    assert_eq!(r.search(2, 1, POTION), []);
+    let found = r.search(2, 0, POTION);
+    assert_eq!(found, [(owner, shop)]);
+    assert!(!has(&r.click(2, owner, shop + 1, POTION), 0x0b3d));
+    // Only with a look at the list before.
+    r.buy(2, owner, shop, &[(0, 1)]);
+    assert_eq!(r.zeny(2), RICH);
+    let open = |r: &mut Realm, id: u32| assert!(has(&r.click(id, owner, shop, POTION), 0x0b3d), "{}", r.story(id));
+    // Too many, twice the same, none, what is not there.
+    let bad: [&[(u16, u16)]; 5] = [&[(0, 21)], &[(0, 15), (0, 15)], &[(0, 0)], &[(9, 1)], &[(0, 0x8001)]];
+    for items in bad {
+        open(&mut r, 2);
+        r.buy(2, owner, shop, items);
+        assert_eq!((r.zeny(1), r.zeny(2), r.carted(1, POTION)), (RICH, RICH, 20), "{items:?}");
+    }
+    open(&mut r, 2);
+    r.buy(2, owner, shop, &[(0, 5), (1, 2)]);
+    assert_eq!((r.amount(2, POTION), r.amount(2, APPLE), r.zeny(2)), (5, 2, RICH - 700), "{}", r.story(2));
+    assert_eq!((r.carted(1, POTION), r.carted(1, APPLE), r.zeny(1)), (15, 18, RICH + 700), "{}", r.story(1));
+    let all = i64::from(RICH) * 3;
+    assert_eq!(r.all_zeny(), all);
+
+    // Someone else was faster: the zeny comes back.
+    r.script(3, "searchstores 20,1,\"all\";");
+    r.check();
+    r.search(3, 0, POTION);
+    open(&mut r, 2);
+    open(&mut r, 3);
+    r.begin(2, purchase(owner, shop, &[(0, 10)]));
+    r.begin(3, purchase(owner, shop, &[(0, 10)]));
+    r.settle();
+    r.check();
+    assert_eq!((r.amount(2, POTION), r.amount(3, POTION), r.carted(1, POTION)), (15, 0, 5));
+    assert_eq!((r.zeny(1), r.zeny(2), r.zeny(3)), (RICH + 1700, RICH - 1700, RICH));
+
+    // The customer leaves meanwhile: more than a letter holds comes in two.
+    open(&mut r, 3);
+    let one_each: Vec<_> = (0..7).map(|slot| (slot, 1)).collect();
+    r.begin(3, purchase(owner, shop, &one_each));
+    r.quit(3);
+    r.settle();
+    r.check();
+    let mut letters = r.letters();
+    letters.sort();
+    assert_eq!(letters, [(1003, 0, 2), (1003, 0, 5)]);
+    assert_eq!((r.zeny(1), r.carted(1, POTION), r.all_zeny()), (RICH + 2400, 4, all));
+
+    // The shop is gone meanwhile.
+    open(&mut r, 2);
+    let before = r.zeny(2);
+    r.send(1, Packet::new(0x012e));
+    r.buy(2, owner, shop, &[(0, 1)]);
+    assert_eq!(r.zeny(2), before);
+    assert_eq!(r.search(2, 0, POTION), []);
+    r.open_shop(1, &[(0, 4, 100)]);
+    let found = r.search(2, 0, POTION);
+    assert_eq!(found.len(), 1);
+    assert!(has(&r.click(2, owner, found[0].1, POTION), 0x0b3d));
+    r.begin(2, purchase(owner, found[0].1, &[(0, 1)]));
+    r.quit(1);
+    r.settle();
+    r.check();
+    assert_eq!((r.zeny(2), r.amount(2, POTION)), (before, 15));
+    assert_eq!(r.search(2, 0, POTION), []);
+    r.quit(2);
+    assert_eq!((r.database.count(POTION), r.all_zeny()), (20, all));
+    let counts = &r.watched.as_ref().unwrap().1;
+    assert!(!counts.is_empty() && counts.iter().all(|n| *n <= 20), "{counts:?}");
+}
+
+fn far_buying_stores(ruleset: Ruleset) {
+    let mut r = Realm::new(ruleset);
+    r.join(0, 1, &[(JELLOPY, 1), (FLUFF, 1)]);
+    r.join(1, 2, &[(JELLOPY, 60), (FLUFF, 5), (SWORD, 1)]);
+    r.in_database();
+    r.watched = Some((JELLOPY, vec![]));
+    let store = |r: &mut Realm| {
+        r.script(1, "buyingstore 3;");
+        r.check();
+        let packet = Packet::new(0x0811).l(5000).b(1).text("I buy", 80);
+        r.send(1, packet.l(JELLOPY).w(50).l(100).l(FLUFF).w(3).l(300).sized());
+        r.check();
+    };
+    store(&mut r);
+    r.script(2, "searchstores 20,1,\"all\";");
+    r.check();
+    let offer = |r: &mut Realm, shop: u32, items: &[(u32, u16)]| {
+        let packet = Packet::new(0x0819).l(1).l(shop);
+        let slots: Vec<_> = items.iter().map(|(item, _)| r.at(2, *item)).collect();
+        let lines = items.iter().zip(slots);
+        lines.fold(packet, |p, ((item, amount), slot)| p.w(slot).l(*item).w(*amount)).sized()
+    };
+    assert_eq!(r.search(2, 1, SWORD), []);
+    let shop = r.search(2, 1, JELLOPY).first().copied().unwrap_or_else(|| panic!("{}", r.story(1))).1;
+    let open = |r: &mut Realm, shop: u32| assert!(has(&r.click(2, 1, shop, JELLOPY), 0x0818), "{}", r.story(2));
+    let tries: [&[(u32, u16)]; 5] =
+        [&[(JELLOPY, 51)], &[(JELLOPY, 0)], &[(JELLOPY, 1), (JELLOPY, 1)], &[(SWORD, 1)], &[(FLUFF, 4)]];
+    for items in tries {
+        open(&mut r, shop);
+        let packet = offer(&mut r, shop, items);
+        r.send(2, packet);
+        r.check();
+        assert_eq!((r.amount(2, JELLOPY), r.zeny(1), r.zeny(2)), (60, RICH, RICH), "{items:?}");
+    }
+    open(&mut r, shop);
+    let packet = offer(&mut r, shop, &[(JELLOPY, 30), (FLUFF, 1)]);
+    r.send(2, packet);
+    r.check();
+    assert_eq!([1, 2].map(|id| r.amount(id, JELLOPY)), [31, 30], "{}\n{}", r.story(1), r.story(2));
+    assert_eq!([1, 2].map(|id| r.amount(id, FLUFF)), [2, 4]);
+    assert_eq!([1, 2].map(|id| r.zeny(id)), [RICH - 3300, RICH + 3300]);
+    // Closed on the way: the items come back.
+    open(&mut r, shop);
+    let packet = offer(&mut r, shop, &[(JELLOPY, 10)]);
+    r.begin(1, Packet::new(0x0815));
+    r.begin(2, packet);
+    r.settle();
+    r.check();
+    assert_eq!([1, 2].map(|id| r.amount(id, JELLOPY)), [31, 30]);
+    // The seller leaves on the way: the zeny comes by letter.
+    store(&mut r);
+    let shop = r.search(2, 1, JELLOPY)[0].1;
+    open(&mut r, shop);
+    let packet = offer(&mut r, shop, &[(JELLOPY, 10)]);
+    r.begin(2, packet);
+    r.quit(2);
+    r.settle();
+    r.check();
+    assert_eq!((r.amount(1, JELLOPY), r.zeny(1)), (41, RICH - 4300));
+    assert_eq!(r.letters(), [(1002, 1000, 0)]);
+    r.quit(1);
+    assert_eq!((r.database.count(JELLOPY), r.all_zeny()), (61, i64::from(RICH) * 2));
+    let counts = &r.watched.as_ref().unwrap().1;
+    assert!(!counts.is_empty() && counts.iter().all(|n| *n <= 61), "{counts:?}");
+}
+
 impl Realm {
     /// The only item of its kind.
     fn item(&mut self, id: u32, item: u32) -> Option<Stack> {
@@ -1338,5 +1568,7 @@ in_both! {
     vendings: vendings_renewal vendings_pre_renewal,
     buying_stores: buying_stores_renewal buying_stores_pre_renewal,
     searches: searches_renewal searches_pre_renewal,
+    far_vendings: far_vendings_renewal far_vendings_pre_renewal,
+    far_buying_stores: far_buying_stores_renewal far_buying_stores_pre_renewal,
     heavy_vendings: heavy_vendings_renewal heavy_vendings_pre_renewal,
 }

@@ -405,6 +405,9 @@ impl Map {
             self.engine.saves.retain(|saved| *saved != id);
             self.drop_timers(id);
         }
+        if let Some(exits) = &self.exits {
+            exits.vendors.set(id, None);
+        }
         let mut player = self.players.remove(&id)?;
         if player.loaded {
             self.player_grid.remove(id, player.pos());

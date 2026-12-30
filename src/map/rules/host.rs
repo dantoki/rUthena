@@ -582,6 +582,31 @@ impl Host for Map {
                 program.thaw(self, object(args, 1)?, &shop)?;
                 true.into()
             }
+            ShopNote => {
+                let shop = args[1].obj().ok().map(|shop| program.freeze(self, shop));
+                if let Some(exits) = &self.exits {
+                    exits.vendors.set(unit_id(int(0)?), shop);
+                }
+                Value::Null
+            }
+            ShopRead => {
+                let id = unit_id(int(0)?);
+                let Some(shop) = self.exits.as_ref().and_then(|e| e.vendors.get(id)) else { return Ok(false.into()) };
+                program.thaw(self, object(args, 1)?, &shop)?;
+                true.into()
+            }
+            ShopFind => {
+                let items = match self.engine.state.store.node(object(args, 2)?) {
+                    Some(Node::List { values, .. }) => values.iter().filter_map(|v| v.int().ok()).collect(),
+                    _ => Vec::new(),
+                };
+                let (kind, map) = (int(0)?, int(1)?);
+                let found = self.exits.as_ref().map_or_else(Vec::new, |e| e.vendors.with(kind, map, &items));
+                if let Some(Node::List { values, .. }) = self.engine.state.store.node_mut(object(args, 3)?) {
+                    *values = found.into_iter().map(|id| Value::Int(id.into())).collect();
+                }
+                Value::Null
+            }
             TellStock => {
                 let unit = object(args, 0)?;
                 self.tell_stock(unit);

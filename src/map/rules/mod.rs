@@ -25,6 +25,7 @@ mod shops;
 mod stocks;
 mod tree;
 pub mod update;
+mod vendors;
 
 pub(crate) use battleground::Battlegrounds;
 pub(crate) use castles::Castles;
@@ -35,6 +36,7 @@ pub(crate) use hub::{Hub, Message, Outside, To};
 pub(crate) use load::{barters, texts};
 pub use load::{load, settings};
 pub(crate) use stocks::{AUTOTRADE, Stocks};
+pub(crate) use vendors::Vendors;
 
 /// The rules with their tables, shared by all maps.
 #[derive(Clone)]

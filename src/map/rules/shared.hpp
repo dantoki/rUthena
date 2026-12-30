@@ -152,3 +152,14 @@ void host_make_clan(struct clan* clan, int32 id) {
 		count++;
 	}
 }
+// What someone buys from a player's shop on another map, or sells to it. The
+// items are what the shop gives, or what it gets.
+#define HOST_DEAL_LINES 12
+enum { HOST_BACK_AUCTION = 0, HOST_DEAL_BUY = 1, HOST_DEAL_SELL = 2 };
+struct host_deal {
+	int32 kind, number, char_id, store_char_id, store_id, zeny, count, done;
+	char name[NAME_LENGTH];
+	int32 index[HOST_DEAL_LINES], amount[HOST_DEAL_LINES];
+	uint32 price[HOST_DEAL_LINES];
+	struct item items[HOST_DEAL_LINES];
+};

@@ -205,6 +205,10 @@ natives! {
     /// The teams and the queue of battlegrounds; see `Map::battle`.
     Battle: "host_bg",
     BattleLook: "host_bg_look",
+    /// The open shops of players on all maps.
+    ShopNote: "host_shop_note",
+    ShopRead: "host_shop_read",
+    ShopFind: "host_shop_find",
     ShowEmblem: "clif_guild_emblem_area",
     /// Whether an NPC listens to whispers.
     ListensNpc: "host_npc_listens",

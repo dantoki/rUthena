@@ -143,6 +143,7 @@ impl Realm {
             castles: Castles::of(&records),
             stocks: Stocks::of(&records),
             battlegrounds: Default::default(),
+            vendors: Default::default(),
         });
         scenes.iter_mut().for_each(|s| s.map.exits = Some(exits.clone()));
         let said = Said::default();

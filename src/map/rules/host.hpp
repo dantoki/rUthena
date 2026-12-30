@@ -584,31 +584,44 @@ void clif_parse_Auction_bid(int32 fd, map_session_data* sd) {
 	original_clif_parse_Auction_bid(fd, sd);
 	host_save_player(sd);
 }
-// What an auction or a bid took and did not need.
-void host_auction_back(int32 fd) {
-	int32 zeny = RFIFOL(fd, 12), result = RFIFOL(fd, 16);
-	struct item item;
-	memcpy(&item, RFIFOP(fd, 20), sizeof(struct item));
+// What an auction, a bid or a shop on another map took and did not need, or
+// what a deal with such a shop brings.
+void host_given_back(int32 fd) {
+	int32 number = RFIFOL(fd, 8), zeny = RFIFOL(fd, 12), result = RFIFOL(fd, 16), kind = RFIFOL(fd, 20);
 	map_session_data* sd = map_charid2sd(RFIFOL(fd, 4));
-	int32 number = RFIFOL(fd, 8);
-	if (sd != nullptr) {
+	std::vector<struct item> items;
+	std::vector<struct item> left;
+	for (int32 at = 24; at + sizeof(struct item) <= RFIFOW(fd, 2); at += sizeof(struct item)) {
+		struct item item;
+		memcpy(&item, RFIFOP(fd, at), sizeof(struct item));
+		items.push_back(item);
+	}
+	e_log_pick_type type = kind == HOST_DEAL_BUY ? LOG_TYPE_VENDING : kind == HOST_DEAL_SELL ? LOG_TYPE_BUYING_STORE : LOG_TYPE_AUCTION;
+	if (sd != nullptr && kind == HOST_BACK_AUCTION)
 		clif_Auction_message(sd->fd, result);
-		if (item.nameid > 0 && pc_additem(sd, &item, item.amount, LOG_TYPE_AUCTION) == ADDITEM_SUCCESS)
-			item.nameid = 0;
-		if (zeny > 0 && zeny <= MAX_ZENY - sd->status.zeny && pc_getzeny(sd, zeny, LOG_TYPE_AUCTION) == 0)
+	else if (sd != nullptr && !result && kind == HOST_DEAL_BUY)
+		clif_buyvending(*sd, 0, 0, PURCHASEMC_STORE_INCORRECT);
+	else if (sd != nullptr && !result)
+		clif_buyingstore_trade_failed_seller(sd, BUYINGSTORE_TRADE_SELLER_FAILED, 0);
+	for (struct item& item : items) {
+		if (sd == nullptr || pc_additem(sd, &item, item.amount, type) != ADDITEM_SUCCESS)
+			left.push_back(item);
+	}
+	if (sd != nullptr) {
+		if (zeny > 0 && zeny <= MAX_ZENY - sd->status.zeny && pc_getzeny(sd, zeny, type) == 0)
 			zeny = 0;
 		host_save_player(sd);
 	}
-	int32 size = 12 + (item.nameid > 0 ? sizeof(struct item) : 0);
-	WFIFOHEAD(char_fd, 12 + sizeof(struct item));
+	int32 size = 12 + left.size() * sizeof(struct item);
+	WFIFOHEAD(char_fd, size);
 	WFIFOW(char_fd, 0) = 0x3f08;
 	WFIFOW(char_fd, 2) = size;
 	WFIFOL(char_fd, 4) = number;
 	WFIFOL(char_fd, 8) = zeny;
-	if (item.nameid > 0)
-		memcpy(WFIFOP(char_fd, 12), &item, sizeof(struct item));
+	for (int32 i = 0; i < left.size(); i++)
+		memcpy(WFIFOP(char_fd, 12 + i * sizeof(struct item)), &left[i], sizeof(struct item));
 	WFIFOSET(char_fd, size);
-	if (sd != nullptr && result == 1) {
+	if (sd != nullptr && kind == HOST_BACK_AUCTION && result == 1) {
 		clif_parse_Auction_cancelreg(sd->fd, sd);
 		intif_Auction_requestlist(sd->status.char_id, 7, 0, "", 1);
 	}
@@ -631,9 +644,10 @@ void host_hub() {
 				host_clan_removed(sd);
 			break;
 		case 0x3f0a: host_take_bound(map_charid2sd(RFIFOL(char_fd, 2)), RFIFOL(char_fd, 2), RFIFOL(char_fd, 6), BOUND_MISSED); break;
-		case 0x3f0b: host_auction_back(char_fd); break;
+		case 0x3f0b: host_given_back(char_fd); break;
 		case 0x3f10: host_told(); break;
 		case 0x3f11: host_untold(); break;
+		case 0x3f12: host_deal_here(char_fd); break;
 		case 0x3818:
 			sd = map_id2sd(RFIFOL(char_fd, 4));
 			if (sd != nullptr && RFIFOL(char_fd, 8) == 0)
