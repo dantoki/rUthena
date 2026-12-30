@@ -66,16 +66,12 @@ Everything is forgotten when this server stops. For one that keeps its players, 
 | **Companions** | Pets, homunculi, mercenaries, elementals |
 | **Content** | rAthena's NPC scripts and all its script commands, quests, achievements, instances |
 
-**Not there yet**
+**Limits**
 
-- The battleground queue across maps.
-- Script commands that ask about another map, such as `getmapunits`, `checkwall` and
-  `guardianinfo`, only know the map their NPC is on.
-- The shop catalog across maps, and the Sale tab of the cash shop.
-- Expelling a guild member who is standing in a castle on another map.
-
-Every command runs in the automated tests, but not every use of it, nor every skill and
-script, has been tried. What goes wrong is in the log.
+- Barely tried with the real client: the tests send the same packets, but nobody has played
+  through every window, job and siege yet.
+- Every command runs in the automated tests, but not every use of it, nor every skill and
+  script, has been tried. What goes wrong is in the log.
 
 ## Compared with rAthena
 
@@ -86,7 +82,7 @@ can help to test it.
 | | rAthena | Rusthena | Better |
 |---|---|---|---|
 | **Proven with real clients** | For many years, on many servers | Barely tried | rAthena |
-| **Completeness** | Everything | [Some gaps](#features) | rAthena |
+| **Completeness** | Everything | The same features, but [not all tried](#features) | rAthena |
 | **@commands** | About 300, with permissions per group | The same, from the same files | Even |
 | **Client versions** | Many | 2025-07-16 only | rAthena |
 | **Community and guides** | Large | None yet | rAthena |
