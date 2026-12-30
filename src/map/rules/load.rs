@@ -159,13 +159,14 @@ pub(super) const INSIDE: [&str; 3] = ["packets_struct.hpp", "clif_packetdb.hpp",
 pub(super) const CLIENT: i64 = 20250716;
 
 /// Functions that ours in host.hpp wrap; there they are called `original_*`.
-const WRAPPED: [(&str, &[&str]); 17] = [
+const WRAPPED: [(&str, &[&str]); 18] = [
     ("instance", &["instance_enter("]),
     ("unit", &["unit_warp("]),
     ("vending", &["vending_openvending(", "vending_closevending(", "vending_purchasereq("]),
     ("buyingstore", &["buyingstore_create(", "buyingstore_close(", "buyingstore_trade("]),
     ("searchstore", &["searchstore_click("]),
     ("pc", &["pc_paycash("]),
+    ("pc_groups", &["pc_group_pc_load("]),
     ("cashshop", &["cashshop_buylist("]),
     ("npc", &["npc_buylist(", "npc_cashshop_buylist(", "npc_barter_purchase("]),
     ("mob", &["mob_reload("]),
@@ -221,6 +222,27 @@ fn mend(file: &str, text: &mut String) -> anyhow::Result<()> {
         const RECORD: &str = "struct map_data *mapdata = &map[m];";
         anyhow::ensure!(text.contains(RECORD), "the rules have no {RECORD}");
         *text = text.replace(RECORD, "struct map_data *mapdata = map_getmapdata(m);");
+    }
+    // Two more of its bugs read past a list, where rAthena finds a zero most of
+    // the time: these know 16 of the 24 weapons, not the katars and guns...
+    if file.ends_with("map/pc.hpp") {
+        for list in ["weapon_atk", "weapon_damage_rate"] {
+            let short = format!("int32 {list}[16];");
+            anyhow::ensure!(text.contains(&short), "the rules have no {short}");
+            *text = text.replace(&short, &format!("int32 {list}[32];"));
+        }
+    }
+    // ... and this looks at the item in an empty place.
+    if file.ends_with("map/pc.cpp") {
+        const WORN: &str = "if (sd->inventory.u.items_inventory[idx].nameid == nameid)";
+        anyhow::ensure!(text.contains(WORN), "the rules have no {WORN}");
+        *text = text.replace(WORN, "if (idx >= 0 && sd->inventory.u.items_inventory[idx].nameid == nameid)");
+    }
+    // A pet without a free cell around its owner was sent to where x is y.
+    if file.ends_with("map/unit.cpp") {
+        const MASTER: &str = "x = tx; y = tx; // Exactly Master Position";
+        anyhow::ensure!(text.contains(MASTER), "the rules have no {MASTER}");
+        *text = text.replace(MASTER, "x = tx; y = ty;");
     }
     if file.ends_with("map/status.cpp") {
         // A bug of rAthena: the tables of a job end at its highest level, and
@@ -311,7 +333,9 @@ pub(crate) fn load_with(
     let battles = own("battleground.hpp", include_str!("battleground.hpp"));
     let travel = own("travel.hpp", include_str!("travel.hpp"));
     files.splice(HEADERS.len()..HEADERS.len(), [shared.clone(), host, battles, vendors, sales, travel, own_commands]);
-    let mut defines = vec![("PACKETVER", CLIENT)];
+    // This client looks for the sprite and place of goods in its cash shop
+    // without any patch.
+    let mut defines = vec![("PACKETVER", CLIENT), ("ENABLE_CASHSHOP_PREVIEW_PATCH", 1)];
     if source.ruleset == Ruleset::PreRenewal {
         defines.push(("PRERE", 1));
     }

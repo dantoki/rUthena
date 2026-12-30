@@ -621,6 +621,10 @@ void host_change_flag(struct map_data* data, int32 flag, bool status, int32 valu
 	original_map_setmapflag_sub(data->m, (enum e_mapflag)flag, status, &args);
 }
 
+void pc_group_pc_load(map_session_data* sd) {
+	original_pc_group_pc_load(sd);
+	host_rights(sd->id, sd->group_id);
+}
 void clif_refresh(map_session_data* sd) {
 	original_clif_refresh(sd);
 	host_ask("refresh", sd->id, 0, "");

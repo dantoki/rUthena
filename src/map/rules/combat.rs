@@ -98,6 +98,57 @@ fn equipment_changes_what_a_player_can_do() {
     });
 }
 
+/// Among them the later ones, of which rAthena's lists know nothing.
+#[test]
+fn every_kind_of_weapon_hits() {
+    both(|ruleset| {
+        const ASSASSIN: u16 = 12;
+        const GUNSLINGER: u16 = 24;
+        const NINJA: u16 = 25;
+        const PORING: u32 = 1002;
+        const BOTH_HANDS: u32 = 34;
+        const AMMO: u32 = 0x8000;
+        let mut s = Scene::on(MAP, ruleset, &[]);
+        let grenades = if ruleset == Ruleset::Renewal { 13200 } else { 13203 };
+        let weapons = [
+            (SWORDMAN, SWORD, RIGHT_HAND, 0),
+            (ASSASSIN, 1250, BOTH_HANDS, 0),
+            (GUNSLINGER, 13100, RIGHT_HAND, 13200),
+            (GUNSLINGER, 13150, BOTH_HANDS, 13200),
+            (GUNSLINGER, 13154, BOTH_HANDS, 13200),
+            (GUNSLINGER, 13157, BOTH_HANDS, 13200),
+            (GUNSLINGER, 13160, BOTH_HANDS, grenades),
+            (NINJA, 13300, BOTH_HANDS, 0),
+        ];
+        for (id, (job, weapon, location, ammo)) in (1..).zip(weapons) {
+            let mut saved = fighter(id, Pos::new(50, 50), &[weapon]);
+            saved.character.job = job;
+            if ammo > 0 {
+                saved.inventory.push(Some(Stack::new(ammo, 100)));
+            }
+            let mut rx = s.join_as(saved);
+            s.wait(100);
+            s.request(id, MapRequest::Equip { slot: 0, location });
+            if ammo > 0 {
+                s.request(id, MapRequest::Equip { slot: 1, location: AMMO });
+            }
+            s.wait(100);
+            assert_ne!(s.player(id).stack(0).unwrap().worn, 0, "{ruleset:?} {weapon} is not worn");
+            super::tests::ids(&mut rx);
+            let poring = s.monster(PORING, Pos::new(51, 50));
+            s.request(id, MapRequest::Attack { target: poring, repeat: true });
+            s.wait(5000);
+            s.check();
+            let left = s.map.monsters.get(&poring).map(|m| m.hp);
+            assert!(
+                left.is_none_or(|hp| hp < 50),
+                "{ruleset:?} {weapon} does not hurt, {left:?} {:?}",
+                super::tests::ids(&mut rx)
+            );
+        }
+    });
+}
+
 /// Two items that are worth more together.
 #[test]
 fn combos_give_their_bonus() {

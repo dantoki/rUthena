@@ -195,6 +195,7 @@ natives! {
     AskText: "host_text",
     Account: "host_account",
     Audit: "host_audit",
+    Rights: "host_rights",
     EventDo: "npc_event_do" | "npc_event_do_id" | "npc_event_doall" | "npc_event_runall",
     MakeInstance: "host_make_instance",
     EndInstance: "host_end_instance",

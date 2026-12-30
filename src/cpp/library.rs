@@ -403,6 +403,12 @@ impl Program {
             }
             Function::At => {
                 let (buffer, by) = two(args)?;
+                let buffer = match buffer {
+                    Value::Obj(record) if matches!(host.state().store.node(record), Some(Node::Record { .. })) => {
+                        Value::Obj(self.tail(host, record))
+                    }
+                    buffer => buffer,
+                };
                 if let Value::Obj(list) | Value::Iter(list, _) = buffer {
                     self.text_to_bytes(host, list);
                 }

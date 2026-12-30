@@ -209,8 +209,8 @@ async fn run(config: Config) -> anyhow::Result<()> {
         } else {
             info!("no test accounts, as others can reach {}; for them, set listen = \"127.0.0.1\"", config.listen);
         }
-        // One more game master, as name:password.
-        if let Ok(own) = std::env::var("RUSTHENA_TRY_ACCOUNT") {
+        // More game masters, as name:password with spaces between them.
+        for own in std::env::var("RUSTHENA_TRY_ACCOUNT").unwrap_or_default().split_whitespace() {
             let (name, secret) = own.split_once(':').context("RUSTHENA_TRY_ACCOUNT is name:password")?;
             db.create_account(name, &password::hash(secret.as_bytes())?, true).await?;
             db.set_group(name, rusthena_map::ADMIN).await?;

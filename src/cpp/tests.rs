@@ -306,6 +306,7 @@ fn what_nobody_holds_is_freed() {
 const PACKETS: &str = "
 #define WBUFW(p, pos) wire(p, 2)[pos]
 #define WBUFL(p, pos) wire(p, 4)[pos]
+#define WBUFP(p, pos) wire_at(p, pos)
 struct SUB { uint16 id; char name[4]; };
 struct PACKET { int16 type; int16 length; char title[8]; uint32 at[2]; uint8 pos[3]; SUB list[]; };
 static uint8 packet_buffer[65535];
@@ -319,6 +320,29 @@ void make() {
     p->at[1] = -2;
     place(&p->pos[0], 1, 0x506);
     for (int32 i = 0; i < 2; i++) { SUB& sub = p->list[i]; sub.id = i + 1; sub.name[0] = 'a' + i; p->length += static_cast<decltype(p->length)>(sizeof(p->list[0])); }
+    send(p, p->length);
+}
+struct LETTER { int16 length; int8 count; char text[]; };
+struct GOODS { uint16 id; uint8 count; uint16 costs[1]; };
+struct COST { uint16 id; };
+void letter() {
+    LETTER* p = reinterpret_cast<LETTER*>(packet_buffer);
+    p->length = sizeof(*p);
+    safestrncpy((char*)WBUFP(p, p->length), \"hey\", 4);
+    p->length += 4;
+    p->count = 0;
+    for (int32 i = 0; i < 2; i++) {
+        GOODS* goods = reinterpret_cast<GOODS*>(WBUFP(p, p->length));
+        goods->id = 7 + i;
+        p->length += sizeof(*goods) - sizeof(goods->costs);
+        p->count++;
+        for (int32 j = 0; j < 2; j++) {
+            COST* cost = reinterpret_cast<COST*>(WBUFP(p, p->length));
+            cost->id = 0x100 + j;
+            p->length += sizeof(*cost);
+            goods->count++;
+        }
+    }
     send(p, p->length);
 }
 int32 read() {
@@ -346,6 +370,9 @@ fn packets_have_the_bytes_of_c() {
     wanted.extend(b"longer \0\0\0\0\0".map(i64::from));
     wanted.extend([0xfe, 0xff, 0xff, 0xff, 0, 5, 6, 1, 0, 97, 0, 0, 0, 2, 0, 98, 0, 0, 0]);
     assert_eq!(world.log, wanted);
+    world.log.clear();
+    program.call(&mut world, "letter", &mut []).unwrap();
+    assert_eq!(world.log, [21, 0, 2, 104, 101, 121, 0, 7, 0, 2, 0, 1, 1, 1, 8, 0, 2, 0, 1, 1, 1]);
 }
 
 const TABLE: &str = "

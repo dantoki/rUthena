@@ -5,7 +5,7 @@ use crate::ast::{Expr, Ty};
 use crate::names::Sym;
 use crate::program::Program;
 use crate::store::{Kind, Node, Obj, Place, TypeId};
-use crate::vm::{END, Frame, Value, View};
+use crate::vm::{END, Frame, Tail, Value, View};
 use crate::{Error, Host, Result};
 
 /// Views of a buffer that a rule can use as lists at the same time.
@@ -144,10 +144,43 @@ impl Program {
                     out.extend(values.map(|v| v.int().unwrap_or(0) as u8));
                 }
             }
-            value => self.write_bytes(host, crate::store::ANY, value, length, &mut out)?,
+            value => {
+                self.write_bytes(host, crate::store::ANY, value, length, &mut out)?;
+                self.write_tail(host, value, length, &mut out)?;
+            }
         }
         out.resize(length, 0);
         Ok(out)
+    }
+
+    /// The buffer behind a struct that a packet goes on in.
+    pub(crate) fn tail<H: Host>(&self, host: &mut H, record: Obj) -> Obj {
+        if let Some(tail) = host.state().tails.iter().find(|t| t.record == record) {
+            return tail.buffer;
+        }
+        let byte = |k: &Kind| matches!(k, Kind::Num(Ty::Int(8, false)));
+        let of = self.types.kinds.iter().position(byte).unwrap_or_default() as u32;
+        let buffer = host.state().store.add(Place::Temp, 0, Node::List { of, values: Vec::new() });
+        host.state().tails.push(Tail { record, buffer, parts: Vec::new() });
+        buffer
+    }
+
+    fn write_tail<H: Host>(&self, host: &mut H, value: Value, end: usize, out: &mut Vec<u8>) -> Result<()> {
+        let Some(tail) = host.state().tails.iter().find(|t| Value::Obj(t.record) == value) else { return Ok(()) };
+        let (buffer, parts) = (tail.buffer, tail.parts.clone());
+        let own = out.len();
+        let behind = host.state().list(buffer).map_or(&[][..], |v| v).iter().take(end).skip(own);
+        out.extend(behind.map(|v| v.int().unwrap_or(0) as u8));
+        for (at, part) in parts {
+            let mut bytes = Vec::new();
+            self.write_bytes(host, crate::store::ANY, Value::Obj(part), end, &mut bytes)?;
+            let at = at as usize;
+            if out.len() < at + bytes.len() {
+                out.resize(at + bytes.len(), 0);
+            }
+            out[at..at + bytes.len()].copy_from_slice(&bytes);
+        }
+        Ok(())
     }
 
     fn write_bytes<H: Host>(
@@ -240,6 +273,9 @@ impl Program {
         let made = self.make(host, class, Place::Temp, 0)?;
         let first = made.obj()?;
         self.read_record(host, first, &mut &bytes[..])?;
+        if let Some(tail) = host.state().tails.iter_mut().find(|t| t.buffer == list) {
+            tail.parts.push((start, first));
+        }
         if size > 0 && !open && left >= 2 * size as usize {
             let views = &mut host.state().views;
             if views.len() >= MOST_VIEWS {

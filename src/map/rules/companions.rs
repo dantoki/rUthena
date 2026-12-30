@@ -145,7 +145,9 @@ fn pets(ruleset: Ruleset) {
     assert_eq!(egg, r.slot(1, EGG));
     r.send(1, Packet::new(0x01a7).w(egg));
     r.check();
-    let (pet, _) = r.follower(1, "pd").expect("a pet");
+    let (pet, at) = r.follower(1, "pd").expect("a pet");
+    // It hatches two cells behind its owner, not under them.
+    assert_eq!(far(at, r.saved(1).pos), 2, "{at:?}");
     // Others see it, too.
     let shown = |packets: &[Bytes]| packets.iter().any(|p| command(p) == 0x09fe && number(p, 5) == pet);
     assert!(shown(&r.screen(2)));

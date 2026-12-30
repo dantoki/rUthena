@@ -273,8 +273,11 @@ fn rates() {
     s.forget();
     s.click(1, rater);
     s.hears(1, "rates 300 50 250");
-    s.click(2, reader);
-    s.hears(2, "read 300 50 250 200");
+    s.until("the new rates here", |s| {
+        // Other maps hear of them a moment later.
+        s.click(2, reader);
+        s.lines(2).iter().any(|l| l == "read 300 50 250 200")
+    });
     // Both changes come with one reload of the monsters.
     s.arrives(1);
     s.arrives(2);
@@ -295,8 +298,11 @@ fn rates() {
     s.does(1, "@reloadbattleconf", "Battle configuration has been reloaded");
     s.arrives(1);
     s.arrives(2);
-    s.click(2, reader);
-    s.hears(2, "read 100 100 120 100");
+    s.until("the rates of the file", |s| {
+        // Other maps hear of them a moment later.
+        s.click(2, reader);
+        s.lines(2).iter().any(|l| l == "read 100 100 120 100")
+    });
     assert_eq!([base(&mut s, 1), base(&mut s, 2)], [before; 2]);
 
     // Without a rate of the tables nobody has to load a map again.

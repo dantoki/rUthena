@@ -99,6 +99,8 @@ fn far_units(ruleset: Ruleset) {
             s.wait_for(2, "its end", |p| command(p) == 0x0080 && long(p, 2) != 2);
         }
     }
+    let looks = |(p, _): &(String, u32)| p.contains("Invalid view data");
+    assert!(!s.world.handle().game().problems().iter().any(looks), "the rules do not know how an NPC looks");
     s.check();
 }
 

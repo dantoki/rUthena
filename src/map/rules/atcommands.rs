@@ -105,3 +105,21 @@ fn every_command() {
     known.retain(|problem| !problem.starts_with("rules say: "));
     assert!(silent.is_empty() && known.is_empty(), "these are no commands: {silent:?}; problems: {known:#?}");
 }
+
+#[test]
+fn rights_go_along_to_other_maps() {
+    let mut s = Server::with(Ruleset::PreRenewal, SCRIPT);
+    s.enter(Server::person(1, "prontera", Pos::new(156, 191)));
+    let mut saved = Server::person(2, "prontera", Pos::new(157, 191));
+    saved.group = 0;
+    s.enter(saved);
+    let chat = |s: &mut Server, line: &str| s.says(2, line).contains(&format!("Player2 : {line}"));
+    assert!(chat(&mut s, "@heal"));
+    s.says(1, "#adjgroup \"Player2\" 99");
+    assert!(!chat(&mut s, "@heal"));
+    s.says(2, "@warp gef_fild10 241 199");
+    s.until("the other map", |s| s.world.handle().game().online(2).is_some_and(|p| &*p.map == "gef_fild10"));
+    assert!(!chat(&mut s, "@heal"));
+    s.says(2, "@adjgroup 0");
+    assert!(chat(&mut s, "@heal"));
+}

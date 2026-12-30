@@ -139,7 +139,9 @@ impl Realm {
 
     /// Opens a shop with these: slot of the cart, amount and price.
     fn open_shop(&mut self, id: u32, items: &[(u16, u16, u32)]) {
+        self.screen(id);
         self.cast(id, VENDING, 10);
+        assert_eq!(self.got(id, 0x012d).len(), 1, "the window to choose goods does not open");
         let packet = Packet::new(0x01b2).text("Cheap!", 80).b(1);
         let packet = items.iter().fold(packet, |p, (slot, amount, price)| p.w(slot + 2).w(*amount).l(*price));
         self.send(id, packet.sized());
@@ -1322,6 +1324,23 @@ fn cash_shops(ruleset: Ruleset) {
     r.screen(1);
     r.script(1, "dispbottom \"left \" + #CASHPOINTS + \" \" + #KAFRAPOINTS;");
     assert!(r.sees(1, "left 25 985"));
+    // Clients ask for the goods on every map and get them once, after each login.
+    let goods = |r: &mut Realm| {
+        r.screen(1);
+        r.send(1, Packet::new(0x08c9));
+        r.check();
+        let lists = r.got(1, 0x08ca);
+        // Number, price, sprite and place of each.
+        assert!(lists.iter().all(|p| p.len() == 8 + 14 * usize::from(p[4])), "{lists:?}");
+        !lists.is_empty()
+    };
+    assert!(goods(&mut r));
+    assert!(!goods(&mut r));
+    r.quit(1);
+    r.back(0, 1);
+    assert!(goods(&mut r));
+    r.travel(1);
+    assert!(!goods(&mut r));
 }
 
 /// Few of each, for a while, and the same ones on all maps.

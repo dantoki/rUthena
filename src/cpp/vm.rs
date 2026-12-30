@@ -114,6 +114,7 @@ pub struct State {
     fuel: u32,
     depth: u32,
     pub(crate) views: Vec<View>,
+    pub(crate) tails: Vec<Tail>,
 }
 
 /// A struct that was read from a buffer which goes on behind it.
@@ -127,6 +128,14 @@ pub(crate) struct View {
     pub others: Vec<(i64, Obj)>,
 }
 
+/// What a packet puts behind its struct, with `WBUFP(p, p->length)`.
+pub(crate) struct Tail {
+    pub record: Obj,
+    pub buffer: Obj,
+    /// The structs that were placed there.
+    pub parts: Vec<(u32, Obj)>,
+}
+
 impl State {
     pub(crate) fn with_tables(tables: Arc<Vec<Slot>>) -> Self {
         Self { store: Store::with_tables(tables), ..Self::default() }
@@ -138,6 +147,7 @@ impl State {
         self.stack.truncate(1);
         self.store.clear_temp();
         self.views.clear();
+        self.tails.clear();
         self.lambdas.clear();
     }
 
@@ -294,6 +304,7 @@ impl Program {
         if state.depth == 0 && self.ready {
             state.store.clear_temp();
             state.views.clear();
+            state.tails.clear();
             state.lambdas.clear();
         }
         result.map_err(|e| {

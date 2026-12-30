@@ -391,7 +391,15 @@ int32 chrif_save(map_session_data* sd, int32 flag) {
 	host_save_player(sd);
 	return 0;
 }
-bool intif_storage_save(const map_session_data* sd, const s_storage* stor) { return true; }
+bool intif_storage_save(const map_session_data* sd, const s_storage* stor) {
+	// rAthena waits until the goods have a number in the database. Here they
+	// need none, so a merchant does not wait.
+	if (stor->type == TABLE_CART && sd->state.pending_vending_ui) {
+		sd->state.pending_vending_ui = false;
+		clif_openvendingreq(*sd, sd->vend_skill_lv + 2);
+	}
+	return true;
+}
 bool intif_storage_request(const map_session_data* sd, enum storage_type type, uint8 stor_id, uint8 mode) { return false; }
 int32 intif_saveregistry(map_session_data* sd) { return 0; }
 // Who moved what since the storage was written the last time.
@@ -867,6 +875,8 @@ bool host_arriving;
 void host_online(map_session_data* sd, bool first) {
 	if (first) {
 		sd->state.connect_new = 1;
+		// The client forgets the goods of the cash shop.
+		sd->status.cashshop_sent = false;
 		if (battle_config.item_auto_get)
 			sd->state.autoloot = 10000;
 		if (battle_config.disp_experience)
@@ -1066,7 +1076,9 @@ void host_see(map_session_data* sd, block_list* bl, bool visible) {
 	}
 }
 void host_status(map_session_data* sd, int32 type, int32 val1, int32 val2, int32 val3, int32 val4, t_tick tick) {
-	status_change_start(nullptr, sd, (sc_type)type, 10000, val1, val2, val3, val4, tick,
+	// This one asks who put it on.
+	block_list* src = type == SC_C_MARKER ? sd : nullptr;
+	status_change_start(src, sd, (sc_type)type, 10000, val1, val2, val3, val4, tick,
 		SCSTART_NOAVOID | SCSTART_NOTICKDEF | SCSTART_LOADED | SCSTART_NORATEDEF);
 }
 // Arriving players do not feel each effect as it is put on: all at once here.
@@ -3089,7 +3101,15 @@ void npc_setcells(npc_data* nd) { }
 int32 npc_remove_map(npc_data* nd) { return 0; }
 int32 npc_unload(npc_data* nd, bool single) { return 0; }
 void npc_read_event_script(void) { }
-struct view_data* npc_get_viewdata(int32 class_) { return nullptr; }
+// Its table would be made for each map; everybody copies what this returns.
+struct view_data host_npc_view;
+struct view_data* npc_get_viewdata(int32 class_) {
+	if (!npcdb_checkid(class_))
+		return nullptr;
+	memset(&host_npc_view, 0, sizeof(host_npc_view));
+	host_npc_view.look[LOOK_BASE] = class_;
+	return &host_npc_view;
+}
 bool host_npc_listens(const char* name);
 // Of all NPCs only shops are here, and only those that somebody used.
 void host_tell_stock(npc_data* nd);

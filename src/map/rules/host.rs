@@ -1123,6 +1123,14 @@ impl Host for Map {
                 tracing::info!(target: "audit", "{}", program.string(self, args[0])?);
                 Value::Null
             }
+            Rights => {
+                // Kept with the player, or the next map would not know of it.
+                let (id, group) = (args[0].int()?, args[1].int()?);
+                if let Some(player) = self.players.get_mut(&(id as u32)) {
+                    player.saved.group = group.clamp(0, u32::MAX.into()) as u32;
+                }
+                Value::Null
+            }
             EventDo => {
                 let name = String::from_utf8_lossy(&self.text(args[0])).into_owned();
                 match name.strip_prefix("::") {

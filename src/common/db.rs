@@ -804,6 +804,8 @@ impl Db {
                 let Some(mut saved) = memory.characters.values().find(ours).cloned() else {
                     return Ok(None);
                 };
+                // It ends with the logout, as with MariaDB, which never has it.
+                saved.session = Json::default();
                 saved.account_vars = memory.account_vars.get(&account_id).cloned().unwrap_or_default();
                 saved.storage = memory.storage.get(&account_id).cloned().unwrap_or_default();
                 saved.group = memory.groups.get(&account_id).copied().unwrap_or(0);

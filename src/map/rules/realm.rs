@@ -693,6 +693,16 @@ fn letters(ruleset: Ruleset) {
     r.back(0, 2);
     r.send(2, Packet::new(0x09e8).b(0).l(0).l(0));
     r.wait(1500);
+    // The text and the potions are behind the struct of the packet.
+    r.screen(2);
+    r.send(2, Packet::new(0x09ea).b(0).l(1).l(0));
+    r.wait(500);
+    r.check();
+    let read = r.screen(2).into_iter().find(|p| p[..2] == [0x63, 0x0b]).expect("the letter is not shown");
+    let words = read.windows(6).position(|w| w == b"howdy\0").expect("the letter has no text");
+    assert_eq!(read[words - 1], 1, "one kind of items");
+    assert_eq!(read[words + 6..words + 12], [3, 0, 0xf5, 1, 0, 0], "three potions");
+    assert_eq!(usize::from(u16::from_le_bytes([read[2], read[3]])), read.len());
     // Both take the items at once only once.
     r.send(2, Packet::new(0x09f3).l(1).l(0).b(0));
     r.wait(1500);
