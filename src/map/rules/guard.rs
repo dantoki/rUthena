@@ -21,6 +21,7 @@ use crate::game::{Game, MapInfo, Rates};
 use crate::map::Map;
 use crate::npc::{NOWHERE, Npcs, Setup};
 use crate::pc::{Saved, Skill};
+use crate::reload::Renewal;
 use crate::talk::Running;
 
 /// The maps of a siege by their place in `Realm::scenes`.
@@ -185,6 +186,21 @@ impl Realm {
         let scene = self.scene_of(id);
         self.scenes[scene].request(id, MapRequest::Attack { target, repeat: true });
         self.wait(1500);
+    }
+
+    /// Reads the tables of a scene again, as `@reloadmobdb` does.
+    fn renew_tables(&mut self, scene: usize) {
+        let Scene { map, now, .. } = &mut self.scenes[scene];
+        let renewal = Renewal::of_tables(&map.game);
+        let mut players = Vec::new();
+        map.renew(&renewal, map.plugins.clone(), *now, &mut players);
+        for player in players {
+            let id = player.id();
+            let there = &mut self.scenes[scene];
+            there.map.enter(player, there.now);
+            there.request(id, MapRequest::Loaded);
+        }
+        self.wait(200);
     }
 
     /// Talks to an NPC: "next" where it waits for it, and these choices.
@@ -431,6 +447,26 @@ fn lords(ruleset: Ruleset) {
     }
     let [guardian] = r.monsters(CASTLE, GUARDIAN)[..] else { panic!("no guardian") };
     assert_eq!(r.scenes[CASTLE].map.monsters[&guardian].guild, (knights, 8));
+    // Tables that are read again leave it at its post, hurt as it is.
+    let guards = |r: &mut Realm| {
+        r.run(3, "$@life = guardianinfo(\"prtg_cas01\",0,2); $@most = guardianinfo(\"prtg_cas01\",0,1);");
+        let map = &mut r.scenes[CASTLE].map;
+        let post = map.unit_rule("host_role", guardian, &[]).int().unwrap();
+        let life = map.monsters[&guardian].hp;
+        (post, map.monsters[&guardian].guild, life, r.number("$@life"), r.number("$@most"))
+    };
+    let whole = guards(&mut r).4;
+    r.scenes[CASTLE].map.unit_rule("status_set_hp", guardian, &[Value::Int(whole / 2), Value::Int(0)]);
+    let before = guards(&mut r);
+    assert_eq!((before.0, i64::from(before.2), before.3), (0, whole / 2, whole / 2));
+    r.renew_tables(CASTLE);
+    assert_eq!(guards(&mut r), before);
+    assert_eq!(r.monsters(CASTLE, GUARDIAN), [guardian]);
+    assert_eq!(r.believes(CASTLE, 1), i64::from(knights));
+    // It does not mind those of its guild, but others.
+    r.hit(1, guardian);
+    assert_eq!(guards(&mut r).2, before.2, "{}", r.story(1));
+    r.sound();
     r.go(2, CASTLE, Pos::new(97, 171));
     let story = r.talk(2, "Kafra Staff#prtg_cas01", &[4]);
     assert!(story.contains("Knights"), "{story}");

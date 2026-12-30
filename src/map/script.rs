@@ -1330,7 +1330,7 @@ impl ScriptHost<'_> {
                 let Some(program) = item.script.program(&item.aegis, &data.names) else {
                     return Ok(Flow::Value(Value::Int(0)));
                 };
-                t.enter_apart(self, program)?;
+                t.enter_apart(program)?;
                 return Ok(Flow::Call);
             }
             getitemname => match self.item(t, args, 0) {
@@ -2060,12 +2060,15 @@ impl ScriptHost<'_> {
 
             // The server
             getbattleflag => {
+                // Whatever is in force there now.
+                if self.map.has_rules() {
+                    return Err(ASK_RULES.into());
+                }
                 let rates = game.rates;
                 Value::Int(match &*t.text(self, args, 0)? {
                     "base_exp_rate" | "quest_exp_rate" => rates.base_exp.into(),
                     "job_exp_rate" => rates.job_exp.into(),
                     name if name.starts_with("item_rate") => rates.drop.into(),
-                    _ if self.map.has_rules() => return Err(ASK_RULES.into()),
                     "max_hair_style" => 42,
                     "max_hair_color" => 8,
                     "max_cloth_color" => 3,

@@ -64,13 +64,13 @@ fn run<H: Host>(kind: Kind, t: &mut Thread, h: &mut H, args: Args) -> Result<Flo
                 return Err("the label does not exist".into());
             };
             let program = t.program.clone();
-            t.enter(h, program, *pc, args.0[1..].to_vec())?;
+            t.enter(program, *pc, args.0[1..].to_vec())?;
             return Ok(Flow::Call);
         }
         callfunc => {
             let name = t.text(h, &args, 0)?;
             let program = h.function(Symbol::new(&name)).ok_or_else(|| format!("function {name} does not exist"))?;
-            t.enter(h, program, 0, args.0[1..].to_vec())?;
+            t.enter(program, 0, args.0[1..].to_vec())?;
             return Ok(Flow::Call);
         }
         getarg => {

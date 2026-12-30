@@ -626,11 +626,47 @@ void clif_refresh(map_session_data* sd) {
 	host_ask("refresh", sd->id, 0, "");
 }
 
-// A setting that changes while the server runs, on all maps.
-void host_setting_all(int32 a, int32 b, int32 c, int32 d, const char* text) {
+// What `battle_adjust_conf` does, but only to the setting that was read again:
+// it converts some, and must not do that twice.
+void host_adjust_setting(const char* name) {
+	int32* speeds[4] = { &battle_config.max_aspd, &battle_config.max_third_aspd, &battle_config.max_summoner_aspd, &battle_config.max_extended_aspd };
+	const char* names[4] = { "max_aspd", "max_third_aspd", "max_summoner_aspd", "max_extended_aspd" };
+	for (int32 i = 0; i < 4; i++) {
+		if (strcmpi(name, names[i]) == 0)
+			*speeds[i] = (AMOTION_ZERO_ASPD - *speeds[i] * AMOTION_INTERVAL) * AMOTION_DIVIDER_PC;
+	}
+	if (strcmpi(name, "max_walk_speed") == 0)
+		battle_config.max_walk_speed = 100 * DEFAULT_WALK_SPEED / battle_config.max_walk_speed;
+	if (strcmpi(name, "max_cart_weight") == 0)
+		battle_config.max_cart_weight *= 10;
+	if (battle_config.max_def > 100 && !battle_config.weapon_defense_type)
+		battle_config.max_def = 100;
+	battle_config.min_hitrate = min(battle_config.min_hitrate, battle_config.max_hitrate);
+	battle_config.pet_max_atk1 = min(battle_config.pet_max_atk1, battle_config.pet_max_atk2);
+	if (battle_config.day_duration && battle_config.day_duration < 60000)
+		battle_config.day_duration = 60000;
+	if (battle_config.night_duration && battle_config.night_duration < 60000)
+		battle_config.night_duration = 60000;
+	// Not there for our client.
+	if (strcmpi(name, "feature.auction") == 0)
+		battle_config.feature_auction = 0;
+}
+// A setting that changes while the server runs, on all maps. The first number
+// tells whether it is from a file.
+void host_setting_all(int32 from_file, int32 b, int32 c, int32 d, const char* text) {
 	const char* end = strchr(text, '\n');
-	if (end != nullptr)
-		original_battle_set_value(std::string(text).substr(0, end - text).c_str(), end + 1);
+	if (end == nullptr)
+		return;
+	std::string name = std::string(text).substr(0, end - text);
+	if (from_file && strcmpi(name.c_str(), "enable_spy") == 0)
+		host_enable_spy(config_switch(end + 1));
+	else if (original_battle_set_value(name.c_str(), end + 1) != 0 && from_file)
+		host_adjust_setting(name.c_str());
+}
+// `setbattleflag` with its third argument. Reading the monsters again is work
+// for the background.
+void mob_reload() {
+	host_ask("files", 0, 0, "reloadmobdb later");
 }
 int32 battle_set_value(const char* w1, const char* w2) {
 	int32 done = original_battle_set_value(w1, w2);

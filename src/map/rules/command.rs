@@ -566,7 +566,8 @@ impl Map {
         let pos = |at: i64| Pos::new((at >> 16) as u16, at as u16);
         let Some(map) = self.game.map_name((to >> 32) as u16).filter(|m| self.game.has_map(m)) else { return false };
         let kind = Kind::Portal { map, to: pos(to) };
-        let npc = Npc::made(self.game.new_id(), name, kind, &self.name, pos(from), Some((2, 2)), None, 0);
+        let mut npc = Npc::made(self.game.new_id(), name, kind, &self.name, pos(from), Some((2, 2)), None, 0);
+        npc.instance = self.dungeon.as_ref().map_or(0, |d| d.id);
         let npc = self.game.npcs.add(npc);
         self.add_npc(npc);
         true

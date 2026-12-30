@@ -164,7 +164,7 @@ fn tables() {
     s.does(1, "@reloadmotd", "Reloaded the Message of the Day");
     assert_eq!(s.drops_seen(1, NEW_MAP), 0);
     let changed = s.world.handle().game().changed_settings();
-    assert_eq!(changed.get("max_walk_path").map(String::as_str), Some("9"), "{changed:?}");
+    assert_eq!(changed.get("max_walk_path").map(|new| &*new.value), Some("9"), "{changed:?}");
     s.check();
 }
 
@@ -203,5 +203,82 @@ fn single_files() {
     s.does(1, "@unloadnpc Old", "NPC Disabled");
     s.does(1, "@unloadnpc Old", "doesn't exist");
     s.does(1, "@addwarp gef_fild10 241 199 Gate", "New warp NPC 'Gate' created");
+    s.check();
+}
+
+const RATER: &str = r#"prontera,150,150,4	script	Rater	100,{
+	setbattleflag "base_exp_rate", 300, 1;
+	setbattleflag "item_rate_common", 50, 1;
+	setbattleflag "quest_exp_rate", 250;
+	dispbottom "rates " + getbattleflag("base_exp_rate") + " " + getbattleflag("item_rate_common") + " " + getbattleflag("quest_exp_rate");
+	end;
+}
+gef_fild10,241,197,4	script	Reader	100,{
+	dispbottom "read " + getbattleflag("base_exp_rate") + " " + getbattleflag("item_rate_common") + " " + getbattleflag("quest_exp_rate") + " " + getbattleflag("max_aspd");
+	end;
+}
+"#;
+
+/// `setbattleflag` and `@reloadbattleconf` change single rates for all maps.
+#[test]
+fn rates() {
+    let folder = Folder::new("rates");
+    let conf = |lines: &str| folder.write("conf/battle/zz_own.conf", lines);
+
+    let mut s = folder.server(RATER);
+    s.enter(Server::person(1, "prontera", Pos::new(150, 146)));
+    s.enter(Server::person(2, "gef_fild10", Pos::new(241, 199)));
+    let [rater, reader] = ["Rater", "Reader"].map(|name| s.npc(name));
+    let base = |s: &mut Server, id: u32| -> i64 {
+        s.does(id, "@mobinfo 1002", "Base EXP:");
+        let lines = s.lines(id);
+        let line = lines.iter().find(|l| l.contains("Base EXP:")).unwrap();
+        let after = line.split("Base EXP:").nth(1).unwrap();
+        after.chars().take_while(char::is_ascii_digit).collect::<String>().parse().unwrap()
+    };
+    // What a file says about speed becomes a delay between attacks.
+    s.click(2, reader);
+    s.hears(2, "read 100 100 100 200");
+    let before = base(&mut s, 1);
+    assert_eq!(base(&mut s, 2), before);
+
+    s.forget();
+    s.click(1, rater);
+    s.hears(1, "rates 300 50 250");
+    s.click(2, reader);
+    s.hears(2, "read 300 50 250 200");
+    // Both changes come with one reload of the monsters.
+    s.arrives(1);
+    s.arrives(2);
+    for id in [1, 2] {
+        assert_eq!(base(&mut s, id), before * 3);
+        s.does(id, "@mobinfo 1002", "  35.00%");
+    }
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    s.look();
+    assert_eq!(s.drops_seen(1, NEW_MAP), 0);
+
+    // Other tables keep what was set, and what the files say wins again.
+    s.does(1, "@reloaditemdb", "Item database has been reloaded");
+    s.arrives(1);
+    s.arrives(2);
+    assert_eq!(base(&mut s, 2), before * 3);
+    conf("quest_exp_rate: 120\nmax_aspd: 195\n");
+    s.does(1, "@reloadbattleconf", "Battle configuration has been reloaded");
+    s.arrives(1);
+    s.arrives(2);
+    s.click(2, reader);
+    s.hears(2, "read 100 100 120 100");
+    assert_eq!([base(&mut s, 1), base(&mut s, 2)], [before; 2]);
+
+    // Without a rate of the tables nobody has to load a map again.
+    conf("quest_exp_rate: 130\nmax_aspd: 185\n");
+    s.does(1, "@reloadbattleconf", "Battle configuration has been reloaded");
+    s.click(2, reader);
+    s.hears(2, "read 100 100 130 300");
+    s.does(1, "@setbattleflag quest_exp_rate 90", "Set battle_config as requested");
+    s.click(2, reader);
+    s.hears(2, "read 100 100 90 300");
+    assert_eq!(s.drops_seen(1, NEW_MAP), 0);
     s.check();
 }

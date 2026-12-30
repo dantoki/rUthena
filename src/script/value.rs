@@ -93,7 +93,8 @@ pub struct VarRef {
     /// The name ends in `$`.
     pub text: bool,
     pub index: u32,
-    /// The function call a `.@` variable belongs to, or the id of a parameter.
+    /// The function call a `.@` or `.` variable belongs to, or the id of a
+    /// parameter.
     pub frame: u32,
 }
 

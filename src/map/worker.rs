@@ -225,6 +225,8 @@ struct Shared {
     /// that all have to get, or none.
     ending: Mutex<bool>,
     saver_behind: AtomicBool,
+    /// Whether a change of rates waits for the tables to be read again.
+    tables_wanted: AtomicBool,
 }
 
 impl Shared {
@@ -286,6 +288,13 @@ impl Shared {
             }
             "reloadlogconf" => Ok("This server has no log settings. What it logs is set by RUST_LOG.".to_owned()),
             _ => anyhow::bail!("nobody knows @{command}"),
+        }
+    }
+
+    /// An order for a map that is gone. The NPCs it brought would stay for ever.
+    fn lost(&self, order: &Order) {
+        if let Order::Add(setup, _) = order {
+            setup.npcs.iter().for_each(|npc| self.game().npcs.remove(npc.id));
         }
     }
 
@@ -420,6 +429,7 @@ impl World {
             origin: Mutex::new(origin),
             ending: Mutex::new(false),
             saver_behind: AtomicBool::new(false),
+            tables_wanted: AtomicBool::new(false),
         });
         let hub = match &game.rules {
             Some(rules) => {
@@ -659,6 +669,10 @@ impl Worker {
     /// Reads files again beside the game and tells how that went.
     fn reload(&self, answer: Outbox, command: String, about: String) {
         let shared = self.shared.clone();
+        let later = about == "later";
+        if later && shared.tables_wanted.swap(true, Ordering::Relaxed) {
+            return; // one that is about to start will do
+        }
         std::thread::Builder::new()
             .name("reload".into())
             .stack_size(STACK)
@@ -670,6 +684,18 @@ impl Worker {
                         answer.send(&server::chat_own(line.as_bytes()));
                     });
                 };
+                if later {
+                    // A script seldom changes only one rate.
+                    std::thread::sleep(Duration::from_millis(200));
+                    let origin = shared.origin.lock().unwrap_or_else(PoisonError::into_inner);
+                    shared.tables_wanted.store(false, Ordering::Relaxed);
+                    let result = catch_unwind(AssertUnwindSafe(|| shared.reload(&origin, &command, "")));
+                    match result.unwrap_or_else(|_| Err(anyhow::anyhow!("reading the files crashed"))) {
+                        Ok(_) => info!("monsters follow the new rates"),
+                        Err(e) => error!("the new rates are not in force: {e:#}"),
+                    }
+                    return;
+                }
                 let origin = match shared.origin.try_lock() {
                     Ok(origin) => origin,
                     // It crashed the last time, which changed nothing.
@@ -873,6 +899,8 @@ impl Worker {
                 let now = self.now();
                 if let Some(map) = self.maps.get_mut(&map) {
                     map.order(order, now);
+                } else {
+                    self.shared.lost(&order);
                 }
             }
             Command::Everyone(packet) => {
@@ -1165,8 +1193,11 @@ impl Worker {
                 map.forget_walls();
                 map.forget_units();
             }
+            self.game.flags.forget(&place.name);
         }
         self.game.dungeons.remove(id);
+        // Last, as nobody can put an NPC there any more.
+        self.game.npcs.forget_instance(id);
         info!("instance {id} ends: {why:?}");
         self.everywhere("host_instance_gone", [why as i64, dungeon.mode, dungeon.owner.into(), 0]);
     }
@@ -1197,7 +1228,10 @@ impl Worker {
             Effect::Warp { account_id, map, pos } => self.warp(account_id, map, pos),
             Effect::Order { map, order } => match self.shared.worker_of(&map) {
                 Some(worker) => self.shared.send(worker, Command::Order { map, order }),
-                None => warn!("order for unknown map {map}"),
+                None => {
+                    self.shared.lost(&order);
+                    warn!("order for unknown map {map}");
+                }
             },
             Effect::Everyone(packet) => {
                 for worker in 0..self.shared.workers.len() {

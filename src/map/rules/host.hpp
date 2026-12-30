@@ -3387,8 +3387,8 @@ int32 host_role(mob_data* md) {
 		return md->guardian_data->number;
 	return md->master_id != 0 || md->deletetimer != INVALID_TIMER || md->special_state.clone ? -2 : -3;
 }
-// Gives a guardian its place back.
-void host_post(mob_data* md, int32 number) {
+// Gives a guardian its place back, with as much life as it had.
+void host_post(mob_data* md, int32 number, int32 hp) {
 	host_emperium(md);
 	if (md->guardian_data == nullptr)
 		return;
@@ -3406,6 +3406,8 @@ void host_post(mob_data* md, int32 number) {
 	if (g != nullptr)
 		md->guardian_data->guardup_lv = guild_checkskill(g->guild, GD_GUARDUP);
 	status_calc_mob(md, SCO_FIRST);
+	if (hp > 0 && hp < md->status.max_hp)
+		status_set_hp(md, hp, 0);
 }
 void host_reopen(map_session_data* sd, bool stays, bool renewed) {
 	struct host_trade trade;

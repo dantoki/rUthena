@@ -409,8 +409,9 @@ impl Map {
             }
             let data = map.engine.map_data.map_or(Value::Null, Value::Obj);
             map.rule("host_start", &mut [data]);
-            for (name, value) in map.game.changed_settings() {
-                map.rule_about("host_setting_all", [0; 4], &format!("{name}\n{value}"));
+            for (name, new) in map.game.changed_settings() {
+                let about = format!("{name}\n{}", new.value);
+                map.rule_about("host_setting_all", [new.from_file.into(), 0, 0, 0], &about);
             }
             if map.game.night.load(std::sync::atomic::Ordering::Relaxed) {
                 map.rule_about("host_night_all", [1, 0, 0, 0], "");

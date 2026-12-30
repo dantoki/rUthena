@@ -181,9 +181,10 @@ impl Dungeons {
     pub fn since(&self, known: usize) -> BTreeSet<u32> {
         let changed = self.changed.lock().unwrap_or_else(PoisonError::into_inner);
         // A new map only needs those that are left.
-        let live = self.live.read().unwrap_or_else(PoisonError::into_inner);
-        let is_new = known == 0;
-        changed[known.min(changed.len())..].iter().filter(|id| !is_new || live.contains_key(id)).copied().collect()
+        if known == 0 {
+            return self.live.read().unwrap_or_else(PoisonError::into_inner).keys().copied().collect();
+        }
+        changed[known.min(changed.len())..].iter().copied().collect()
     }
 
     pub fn note(&self, id: u32) {

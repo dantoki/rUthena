@@ -148,7 +148,10 @@ impl Registry {
         if self.by_name.get(&npc.name) == Some(&id) {
             self.by_name.remove(&npc.name);
         }
-        self.events.values_mut().for_each(|all| all.retain(|(n, _)| n.id != id));
+        self.events.retain(|_, all| {
+            all.retain(|(n, _)| n.id != id);
+            !all.is_empty()
+        });
         true
     }
 }
@@ -263,10 +266,26 @@ impl Npcs {
 
     pub(crate) fn remove(&self, id: u32) {
         let mut late = self.late.write().unwrap_or_else(PoisonError::into_inner);
-        if !late.more.remove(id) {
+        if !late.more.remove(id) && self.fixed.by_id.contains_key(&id) {
             late.gone.insert(id);
         }
         self.is_changed.store(true, Ordering::Release);
+    }
+
+    /// Takes away those of an instance, which only scripts can have made.
+    pub(crate) fn forget_instance(&self, id: u32) {
+        if self.late().is_none_or(|late| late.more.by_id.values().all(|npc| npc.instance != id)) {
+            return;
+        }
+        let mut late = self.late.write().unwrap_or_else(PoisonError::into_inner);
+        let gone: Vec<u32> = late.more.by_id.values().filter(|npc| npc.instance == id).map(|npc| npc.id).collect();
+        gone.iter().for_each(|id| _ = late.more.remove(*id));
+    }
+
+    /// How many came after the start or the last reload.
+    #[cfg(test)]
+    pub(crate) fn count_late(&self) -> (usize, usize) {
+        self.late().map_or((0, 0), |late| (late.more.by_id.len(), late.more.events.len()))
     }
 
     /// Sorts everything in the script files by map. Places on maps that do not

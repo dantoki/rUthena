@@ -34,7 +34,7 @@ pub(crate) use engine::Engine;
 pub use host::Group;
 pub use hub::Person;
 pub(crate) use hub::{Hub, Message, Outside, To};
-pub(crate) use load::{barters, texts};
+pub(crate) use load::{barters, load_with, texts};
 pub use load::{load, settings};
 pub(crate) use sales::Sales;
 pub(crate) use stocks::{AUTOTRADE, Stocks};

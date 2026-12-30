@@ -12,7 +12,7 @@ use rusthena_script::{Names, Symbol};
 use tracing::{debug, info, warn};
 
 use super::names::{self, Native, native};
-use super::{Rules, Texts};
+use super::{Rules, Settings, Texts};
 use crate::game::Rates;
 use crate::npc::NOWHERE;
 
@@ -159,7 +159,7 @@ pub(super) const INSIDE: [&str; 3] = ["packets_struct.hpp", "clif_packetdb.hpp",
 pub(super) const CLIENT: i64 = 20250716;
 
 /// Functions that ours in host.hpp wrap; there they are called `original_*`.
-const WRAPPED: [(&str, &[&str]); 16] = [
+const WRAPPED: [(&str, &[&str]); 17] = [
     ("instance", &["instance_enter("]),
     ("unit", &["unit_warp("]),
     ("vending", &["vending_openvending(", "vending_closevending(", "vending_purchasereq("]),
@@ -168,6 +168,7 @@ const WRAPPED: [(&str, &[&str]); 16] = [
     ("pc", &["pc_paycash("]),
     ("cashshop", &["cashshop_buylist("]),
     ("npc", &["npc_buylist(", "npc_cashshop_buylist(", "npc_barter_purchase("]),
+    ("mob", &["mob_reload("]),
     ("map", &["map_setmapflag_sub(", "map_iwall_set(", "map_iwall_remove("]),
     ("atcommand", &["ACMD_FUNC(mapinfo)"]),
     ("battle", &["battle_set_value("]),
@@ -261,6 +262,18 @@ fn rename(text: &mut String, function: &str) -> anyhow::Result<()> {
 
 /// Loads the rules with the server's rates in place of rAthena's.
 pub fn load(source: &Source, names: &Names, rates: Rates) -> anyhow::Result<Rules> {
+    let settings = settings(source, rates)?.into_iter().map(|(name, value)| (name.to_ascii_lowercase(), value));
+    load_with(source, names, settings.collect(), &Settings::new())
+}
+
+/// Loads the rules with the settings of files, and with others that a script
+/// or a game master changed.
+pub(crate) fn load_with(
+    source: &Source,
+    names: &Names,
+    settings: Settings,
+    changed: &Settings,
+) -> anyhow::Result<Rules> {
     let start = std::time::Instant::now();
     let mut files = Vec::new();
     let mut add = |file: String| -> anyhow::Result<()> {
@@ -307,7 +320,6 @@ pub fn load(source: &Source, names: &Names, rates: Rates) -> anyhow::Result<Rule
     let mut commands = HashMap::new();
     let mut at_commands = HashSet::new();
     let texts = texts(source)?;
-    let settings = settings(source, rates)?;
     let mut index = source.read("db/map_index.txt")?;
     let own = "db/import/map_index.txt";
     if source.path(own).is_file() {
@@ -322,7 +334,7 @@ pub fn load(source: &Source, names: &Names, rates: Rates) -> anyhow::Result<Rule
             for (name, error) in program.skipped() {
                 debug!("rule {name} is not read: {error}");
             }
-            loader.tables(program, &settings)?;
+            loader.tables(program, &settings, changed)?;
             commands = script_commands(program, loader)?;
             at_commands = at_command_names(program, loader)?;
             Ok(())
@@ -346,7 +358,7 @@ pub fn load(source: &Source, names: &Names, rates: Rates) -> anyhow::Result<Rule
         flags: Arc::new(flags),
         texts: texts.into(),
         barters: barters(source)?.into(),
-        settings: Arc::new(settings.into_iter().collect()),
+        settings: Arc::new(settings),
         trees: Default::default(),
     })
 }
@@ -523,7 +535,7 @@ impl<'a> Loader<'a> {
         }
     }
 
-    fn tables(&mut self, program: &Program, settings: &[(String, String)]) -> Result<()> {
+    fn tables(&mut self, program: &Program, settings: &Settings, changed: &Settings) -> Result<()> {
         program.call(self, "battle_set_defaults", &mut [])?;
         for (name, value) in settings {
             if name == "enable_spy" {
@@ -536,6 +548,10 @@ impl<'a> Loader<'a> {
             }
         }
         program.call(self, "battle_adjust_conf", &mut [])?;
+        for (name, value) in changed {
+            let mut args = [name, value].map(|text| program.new_text(self, text.clone()));
+            program.call(self, "battle_set_value", &mut args)?;
+        }
         let config = program.global(self, "inter_config")?;
         for (name, value) in [("start_status_points", 48), ("emblem_woe_change", 1), ("emblem_transparency_limit", 80)]
         {

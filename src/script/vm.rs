@@ -92,6 +92,8 @@ pub struct Thread {
     pc: u32,
     stack: Vec<Value>,
     frames: Vec<Frame>,
+    /// Programs that ended, but gave a reference to a `.name` of theirs back.
+    ended: Vec<Arc<Program>>,
     /// Turned off by `freeloop` for scripts with long loops.
     pub limited: bool,
 }
@@ -99,6 +101,9 @@ pub struct Thread {
 /// From here on, the frame of a `.name` variable is the id of the NPC it
 /// belongs to, and the host looks after it.
 pub const OTHER_NPC: u32 = 1_000_000;
+/// From here on, it is the place in [`Thread::ended`]; below, the function
+/// call whose program it belongs to.
+const ENDED: u32 = 500_000;
 
 const MAX_STEPS: u32 = 1_000_000;
 /// Even `freeloop` scripts must not stall a map for ever.
@@ -116,7 +121,7 @@ impl Thread {
             args: vec![],
             apart: false,
         };
-        Self { program, pc, stack: Vec::new(), frames: vec![main], limited: true }
+        Self { program, pc, stack: Vec::new(), frames: vec![main], ended: Vec::new(), limited: true }
     }
 
     pub fn line(&self) -> u32 {
@@ -161,11 +166,21 @@ impl Thread {
         VarRef::named(name, index, self.frames.len() as u32 - 1)
     }
 
+    /// The program whose `.name` variable this is.
+    fn owner(&self, var: VarRef) -> &Arc<Program> {
+        let known = match var.frame.checked_sub(ENDED) {
+            Some(at) => self.ended.get(at as usize),
+            // Each call remembers the program it came from.
+            None => self.frames.get(var.frame as usize + 1).map(|f| &f.program),
+        };
+        known.unwrap_or(&self.program)
+    }
+
     pub fn read(&self, host: &mut impl Host, var: VarRef) -> Result<Value, String> {
         match var.scope {
             Scope::Local => Ok(self.frames.get(var.frame as usize).map_or_else(|| var.empty(), |f| f.locals.get(var))),
             Scope::Npc if var.frame < OTHER_NPC => {
-                Ok(self.program.vars.lock().unwrap_or_else(PoisonError::into_inner).get(var))
+                Ok(self.owner(var).vars.lock().unwrap_or_else(PoisonError::into_inner).get(var))
             }
             _ => host.get(var),
         }
@@ -185,7 +200,7 @@ impl Thread {
                 Ok(())
             }
             Scope::Npc if var.frame < OTHER_NPC => {
-                self.program.vars.lock().unwrap_or_else(PoisonError::into_inner).set(var, value);
+                self.owner(var).vars.lock().unwrap_or_else(PoisonError::into_inner).set(var, value);
                 Ok(())
             }
             _ => host.set(var, value),
@@ -196,7 +211,7 @@ impl Thread {
         match var.scope {
             Scope::Local => self.frames.get(var.frame as usize).map_or(0, |f| f.locals.len(var.name)),
             Scope::Npc if var.frame < OTHER_NPC => {
-                self.program.vars.lock().unwrap_or_else(PoisonError::into_inner).len(var.name)
+                self.owner(var).vars.lock().unwrap_or_else(PoisonError::into_inner).len(var.name)
             }
             _ => host.array_len(var),
         }
@@ -361,16 +376,17 @@ impl Thread {
                 Op::CallLocal { to, args } => {
                     let args = self.take_args(args)?;
                     let program = self.program.clone();
-                    self.enter(host, program, to, args)?;
+                    self.enter(program, to, args)?;
                 }
                 Op::CallGlobal { name, args } => {
                     let args = self.take_args(args)?;
                     let program = host.function(name).ok_or_else(|| format!("{} does not exist", name.name()))?;
-                    self.enter(host, program, 0, args)?;
+                    self.enter(program, 0, args)?;
                 }
                 Op::Return => {
                     // A reference to a variable of this call would dangle.
                     let value = match self.pop()? {
+                        Value::Ref(var) if var.scope == Scope::Npc => Value::Ref(self.outlive(var)),
                         Value::Ref(var) if var.scope != Scope::Local || var.frame as usize + 1 < self.frames.len() => {
                             Value::Ref(var)
                         }
@@ -391,27 +407,32 @@ impl Thread {
     }
 
     fn local(&self, var: VarRef) -> VarRef {
-        if var.scope == Scope::Local { VarRef { frame: self.frames.len() as u32 - 1, ..var } } else { var }
+        match var.scope {
+            Scope::Local | Scope::Npc => VarRef { frame: self.frames.len() as u32 - 1, ..var },
+            _ => var,
+        }
+    }
+
+    /// The same `.name` variable for the time after the current call.
+    fn outlive(&mut self, var: VarRef) -> VarRef {
+        let last = self.frames.len() - 1;
+        if var.frame as usize != last || last == 0 {
+            return var;
+        }
+        if Arc::ptr_eq(&self.program, &self.frames[last].program) {
+            return VarRef { frame: last as u32 - 1, ..var };
+        }
+        let at = self.ended.iter().position(|p| Arc::ptr_eq(p, &self.program)).unwrap_or_else(|| {
+            self.ended.push(self.program.clone());
+            self.ended.len() - 1
+        });
+        VarRef { frame: ENDED + at as u32, ..var }
     }
 
     /// Calls a function. Its result ends up on the stack.
-    pub fn enter(
-        &mut self,
-        host: &mut impl Host,
-        program: Arc<Program>,
-        to: u32,
-        mut args: Vec<Value>,
-    ) -> Result<(), String> {
+    pub fn enter(&mut self, program: Arc<Program>, to: u32, args: Vec<Value>) -> Result<(), String> {
         if self.frames.len() >= MAX_FRAMES {
             return Err("too many nested calls".into());
-        }
-        if !Arc::ptr_eq(&program, &self.program) {
-            // `.name` means another NPC's variable inside the function.
-            for arg in &mut args {
-                if matches!(arg, Value::Ref(var) if var.scope == Scope::Npc) {
-                    *arg = self.value(host, arg)?;
-                }
-            }
         }
         let caller = std::mem::replace(&mut self.program, program);
         let base = self.stack.len();
@@ -428,8 +449,8 @@ impl Thread {
     }
 
     /// Runs another script, like that of an item, and goes on after it.
-    pub fn enter_apart(&mut self, host: &mut impl Host, program: Arc<Program>) -> Result<(), String> {
-        self.enter(host, program, 0, vec![])?;
+    pub fn enter_apart(&mut self, program: Arc<Program>) -> Result<(), String> {
+        self.enter(program, 0, vec![])?;
         self.frames.last_mut().expect("just put there").apart = true;
         Ok(())
     }

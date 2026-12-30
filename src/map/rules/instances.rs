@@ -523,3 +523,60 @@ fn instances_renewal() {
 fn instances_pre_renewal() {
     all(Ruleset::PreRenewal);
 }
+
+const BUILDER: &str = r#"prontera,150,150,4	script	Builder	100,{
+	for (.@i = 0; .@i < 4; .@i++) {
+		.@id = instance_create("Orc's Memory", IM_CHAR);
+		.@map$ = instance_mapname("1@orcs", .@id);
+		setmapflag .@map$, mf_nowarp;
+		duplicate "Extra", .@map$, 32, 171;
+		sleep2 60;
+		duplicate "Extra", "prontera", 140, 140;
+		instance_destroy .@id;
+	}
+	dispbottom "built " + .@id;
+	end;
+}
+1@orcs,179,17,4	script	Inside	100,{
+	end;
+OnInstanceInit:
+	duplicate "Extra", instance_mapname("2@orcs"), 32, 171, "Second";
+	$@made++;
+	end;
+OnInstanceDestroy:
+	duplicate "Extra", strnpcinfo(4), 178, 17, "Last";
+	$@made++;
+	end;
+}
+prontera,152,150,4	script	Extra	100,{
+	end;
+OnExtraEvent:
+	end;
+}
+"#;
+
+/// NPCs that scripts put into an instance end with it.
+#[test]
+fn copies_end_with_their_instance() {
+    let mut s = Server::with(Ruleset::PreRenewal, BUILDER);
+    s.enter(Server::person(1, TOWN, Pos::new(150, 146)));
+    let builder = s.npc("Builder");
+    let game = s.world.handle().game().clone();
+    let (fixed, listening) = (game.npcs.all(|_| true).len(), game.npcs.listeners("OnExtraEvent").len());
+    for round in 1..=3 {
+        s.click(1, builder);
+        s.hears(1, &format!("built {}", round * 4));
+        s.until("no instance", |_| game.dungeons.find(round * 4).is_none());
+        // Only those in town are left.
+        s.until("no copies", |_| game.npcs.all(|npc| npc.map.contains('#') || npc.instance != 0).is_empty());
+        let town = 4 * round as usize;
+        assert_eq!(game.npcs.all(|_| true).len(), fixed + town);
+        assert_eq!(game.npcs.listeners("OnExtraEvent").len(), listening + town);
+        assert_eq!(game.flags.instances(), 0);
+    }
+    assert_eq!(game.temp_vars().get(rusthena_script::VarRef::named("$@made", 0, 0)).as_int(), 24);
+    let extra = s.npc("Extra");
+    game.npcs.all(|npc| npc.source == extra).iter().for_each(|npc| game.npcs.remove(npc.id));
+    assert_eq!(game.npcs.count_late(), (0, 0));
+    s.check();
+}

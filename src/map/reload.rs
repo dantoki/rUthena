@@ -76,15 +76,35 @@ pub(crate) struct Renewal {
     pub done: Barrier,
 }
 
-/// Settings that are worked into the tables.
+/// Settings that are worked into the tables, for the most part of monsters.
 fn is_in_tables(name: &str) -> bool {
-    const RATES: [&str; 4] = ["base_exp_rate", "job_exp_rate", "mvp_exp_rate", "logarithmic_drops"];
-    name.starts_with("item_rate_") || name.starts_with("item_drop_") || RATES.contains(&name)
+    const PARTS: [&str; 3] = ["item_rate_", "item_drop_", "item_group_"];
+    const OTHERS: [&str; 13] = [
+        "base_exp_rate",
+        "job_exp_rate",
+        "mvp_exp_rate",
+        "item_logarithmic_drops",
+        "drop_rateincrease",
+        "monster_hp_rate",
+        "mvp_hp_rate",
+        "monster_damage_delay_rate",
+        "view_range_rate",
+        "chase_range_rate",
+        "mob_skill_rate",
+        "mob_skill_delay",
+        "mob_max_skilllvl",
+    ];
+    PARTS.iter().any(|part| name.starts_with(part)) || OTHERS.contains(&name)
 }
 
-fn read_tables(source: &Source, rates: Rates) -> anyhow::Result<(GameData, Rules)> {
+/// Reads all tables with the settings as they are now.
+fn read_tables(source: &Source, old: &Game) -> anyhow::Result<(GameData, Option<Rules>)> {
+    let settings = old.rules.as_ref().map(|rules| old.current_settings(&rules.settings));
     std::thread::scope(|threads| {
-        let rules = threads.spawn(|| rules::load(source, &source.names()?, rates));
+        let rules = threads.spawn(|| {
+            let read = |(files, others): (_, _)| rules::load_with(source, &source.names()?, files, &others);
+            settings.map(read).transpose()
+        });
         let data = GameData::load(source)?;
         Ok((data, rules.join().map_err(|_| anyhow::anyhow!("reading the rules failed"))??))
     })
@@ -97,7 +117,7 @@ pub(crate) fn read(origin: &Origin, old: &Game, what: What, workers: usize) -> a
     let mut rules = old.rules.clone();
     let mut tables = what == What::Tables;
     let mut settings = Vec::new();
-    let before = old.kept_settings();
+    let before = old.changed_settings();
     if let Some(now) = &old.rules {
         match what {
             What::Texts => {
@@ -117,14 +137,12 @@ pub(crate) fn read(origin: &Origin, old: &Game, what: What, workers: usize) -> a
     }
     if tables {
         // Otherwise the next try would find that no setting changed.
-        let (new, new_rules) = read_tables(&source, rates).inspect_err(|_| old.keep_settings(before))?;
+        let (new, new_rules) = read_tables(&source, old).inspect_err(|_| old.keep_settings(before))?;
         // Scripts keep running as they are.
         data = GameData { npcs: old.data.npcs.clone(), ..new };
-        if what == What::Settings {
-            old.renew_settings(&new_rules.settings, &new_rules.settings);
-            settings.clear();
-        }
-        rules = rules.is_some().then(|| Arc::new(new_rules));
+        // The new rules begin with them.
+        settings.clear();
+        rules = new_rules.map(Arc::new);
     }
     let mut npcs = old.npcs.clone();
     let mut setups = HashMap::new();
@@ -168,6 +186,21 @@ impl Renewal {
             workers: Barrier::new(workers),
             done: Barrier::new(workers + 1),
         })
+    }
+
+    /// The same tables once more.
+    #[cfg(test)]
+    pub fn of_tables(old: &Game) -> Self {
+        let game = Arc::new(old.renewed(old.data.clone(), old.rules.clone(), old.rates, old.npcs.clone()));
+        Self {
+            game,
+            scripts: false,
+            tables: true,
+            settings: Vec::new(),
+            setups: Mutex::default(),
+            workers: Barrier::new(1),
+            done: Barrier::new(1),
+        }
     }
 
     /// Changes what all maps have in common, while they all wait.
@@ -235,7 +268,7 @@ impl Map {
                 self.mind_castles();
             }
             for (name, value) in &renewal.settings {
-                self.rule_about("host_setting_all", [0; 4], &format!("{name}\n{value}"));
+                self.rule_about("host_setting_all", [1, 0, 0, 0], &format!("{name}\n{value}"));
             }
             if !renewal.settings.is_empty() {
                 self.read_settings();
@@ -307,7 +340,8 @@ impl Map {
     /// Puts guardians back in their place.
     fn return_guards(&mut self, posts: Vec<(u32, i64)>) {
         for (id, post) in posts {
-            self.unit_rule("host_post", id, &[Value::Int(post)]);
+            let Some(hp) = self.monsters.get(&id).map(|m| m.hp) else { continue };
+            self.unit_rule("host_post", id, &[Value::Int(post), Value::Int(hp.into())]);
         }
     }
 

@@ -469,6 +469,56 @@ mod scripts {
         assert!(copy(&scene).is_none() && !scene.map.npcs.contains_key(&id));
     }
 
+    /// `callfunc` gives the function the array itself, not its first value.
+    #[test]
+    fn functions_change_the_arrays_of_the_npc_that_calls_them() {
+        let text = r#"
+function	script	F_Fill	{
+	.list = 77;
+	setarray getarg(0), 5, 6, 7;
+	next;
+	callfunc "F_Add", getarg(0), 8;
+	.@sum = 0;
+	for (.@i = 0; .@i < getarraysize(getarg(0)); .@i++)
+		.@sum += getelementofarray(getarg(0), .@i);
+	return .@sum;
+}
+function	script	F_Add	{
+	set getelementofarray(getarg(0), getarraysize(getarg(0))), getarg(1);
+	copyarray .own, getarg(0), 2;
+	return .own;
+}
+a,50,50,4	script	Lister	100,{
+	sum = callfunc("F_Fill", .list);
+	size = getarraysize(.list);
+	last = .list[3];
+	callsub L_Clear, .list, .names$;
+	left = getarraysize(.list);
+	word = .names$[1] == "two";
+	callfunc "F_Fill", getvariableofnpc(.shared, "Other");
+	theirs = getarraysize(getvariableofnpc(.shared, "Other"));
+	mine = getarraysize(.shared);
+	setarray .own, 9;
+	given = getarraysize(callfunc("F_Add", .list, 3));
+	end;
+L_Clear:
+	deletearray getarg(0), 3;
+	setarray getarg(1), "one", "two";
+	return;
+}
+a,51,50,4	script	Other	100,{
+	end;
+}
+"#;
+        let mut scene = Scene::with(text);
+        let _rx = scene.join(1, Pos::new(52, 50));
+        let npc = scene.talk(1, "Lister");
+        scene.request(1, MapRequest::NpcNext { id: npc });
+        scene.request(1, MapRequest::NpcNext { id: npc });
+        let found = ["sum", "size", "last", "left", "word", "theirs", "mine", "given"].map(|name| scene.var(1, name));
+        assert_eq!(found, [26, 4, 8, 1, 1, 4, 0, 2]);
+    }
+
     #[test]
     fn functions_shops_and_character_properties() {
         let text = "function\tscript\tF_Double\t{\n\treturn getarg(0) * 2;\n}\n\

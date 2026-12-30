@@ -89,6 +89,16 @@ impl Flags {
         self.version.fetch_add(1, Ordering::Release);
     }
 
+    /// A map that is gone for good.
+    pub fn forget(&self, map: &str) {
+        self.maps.write().unwrap_or_else(PoisonError::into_inner).remove(map);
+    }
+
+    #[cfg(test)]
+    pub fn instances(&self) -> usize {
+        self.maps.read().unwrap().keys().filter(|map| map.contains('#')).count()
+    }
+
     pub fn change(&self, map: &str, flag: &str, value: Option<&str>) {
         let mut maps = self.maps.write().unwrap_or_else(PoisonError::into_inner);
         let flags = maps.entry(map.to_owned()).or_default();
@@ -98,6 +108,22 @@ impl Flags {
         }
         self.version.fetch_add(1, Ordering::Release);
     }
+}
+
+/// A setting that is not as it was when the rules were read.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct NewSetting {
+    pub value: String,
+    /// rAthena converts some settings after it read them from a file, but
+    /// takes those of `setbattleflag` as they are.
+    pub from_file: bool,
+}
+
+/// By the name in small letters.
+pub(crate) type ChangedSettings = HashMap<String, NewSetting>;
+
+fn lower(settings: &Settings) -> Settings {
+    settings.iter().map(|(name, value)| (name.to_ascii_lowercase(), value.clone())).collect()
 }
 
 /// What stays when files are read again.
@@ -117,7 +143,7 @@ pub struct Common {
     pub(crate) night: AtomicBool,
     pub(crate) flags: Flags,
     /// Settings of `conf/battle` that changed since the rules were read.
-    settings: Mutex<HashMap<String, String>>,
+    settings: Mutex<ChangedSettings>,
     pub(crate) bindings: Bindings,
     /// What scripts changed about items and monsters.
     pub(crate) changes: crate::changes::Changed,
@@ -235,37 +261,45 @@ impl Game {
         self.npcs.function(name).or_else(|| self.data.npcs.functions.get(name).cloned())
     }
 
+    /// `setbattleflag`.
     pub(crate) fn change_setting(&self, name: &str, value: &str) {
         let mut all = self.settings.lock().unwrap_or_else(PoisonError::into_inner);
-        all.insert(name.to_ascii_lowercase(), value.to_owned());
+        all.insert(name.to_ascii_lowercase(), NewSetting { value: value.to_owned(), from_file: false });
     }
 
-    pub(crate) fn changed_settings(&self) -> HashMap<String, String> {
+    pub(crate) fn changed_settings(&self) -> ChangedSettings {
         self.settings.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// The settings as they are now: those of the files, and what scripts and
+    /// game masters changed since.
+    pub(crate) fn current_settings(&self, read: &Settings) -> (Settings, Settings) {
+        let (mut files, mut others) = (lower(read), Settings::new());
+        for (name, new) in self.changed_settings() {
+            if new.from_file { &mut files } else { &mut others }.insert(name, new.value);
+        }
+        (files, others)
     }
 
     /// Takes over the settings of the files as they are now. Returns those
-    /// that differ from before.
+    /// that differ from before. What the files do not name stays.
     pub(crate) fn renew_settings(&self, read: &Settings, new: &Settings) -> Vec<(String, String)> {
         let mut changed = self.settings.lock().unwrap_or_else(PoisonError::into_inner);
-        let lower = |all: &Settings| -> Settings {
-            all.iter().map(|(name, value)| (name.to_ascii_lowercase(), value.clone())).collect()
-        };
         let (read, new) = (lower(read), lower(new));
-        let now = |name: &str| changed.get(name).or_else(|| read.get(name));
-        let differ = new.iter().filter(|(name, value)| now(name) != Some(value));
+        let is_same = |name: &str, value: &String| match changed.get(name) {
+            Some(now) => now.from_file && now.value == *value,
+            None => read.get(name) == Some(value),
+        };
+        let differ = new.iter().filter(|(name, value)| !is_same(name, value));
         let differ = differ.map(|(name, value)| (name.clone(), value.clone())).collect();
-        *changed = new.into_iter().filter(|(name, value)| read.get(name) != Some(value)).collect();
+        changed.retain(|name, _| !new.contains_key(name));
+        let later = new.into_iter().filter(|(name, value)| read.get(name) != Some(value));
+        changed.extend(later.map(|(name, value)| (name, NewSetting { value, from_file: true })));
         differ
     }
 
-    /// The settings that differ from what the tables were read with.
-    pub(crate) fn kept_settings(&self) -> Settings {
-        self.settings.lock().unwrap_or_else(PoisonError::into_inner).clone()
-    }
-
     /// Puts them back, as what should have followed them failed.
-    pub(crate) fn keep_settings(&self, settings: Settings) {
+    pub(crate) fn keep_settings(&self, settings: ChangedSettings) {
         *self.settings.lock().unwrap_or_else(PoisonError::into_inner) = settings;
     }
 

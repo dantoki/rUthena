@@ -524,6 +524,31 @@ fn guilds(ruleset: Ruleset) {
     assert_eq!(r.saved(2).character.guild, guild);
     let story = r.story(2);
     assert!(story.contains("Knights"), "{story} {:?}", r.database.records.keys());
+    // `@changesex` for one who is not there: all see it at once.
+    let sexes = |r: &mut Realm| {
+        r.screen(1);
+        r.send(1, Packet::new(0x014f).l(1));
+        let packets = r.screen(1);
+        let list = packets.iter().find(|p| p[..2] == [0x7d, 0x0b]).expect("the members");
+        list[4..].chunks(58).map(|member| (member[4..8].to_vec(), member[12])).collect::<BTreeMap<_, _>>()
+    };
+    let key = 1002u32.to_le_bytes().to_vec();
+    assert_eq!(sexes(&mut r)[&key], 0);
+    r.quit(2);
+    let player = r.database.players.get_mut(&1002).unwrap();
+    player.character.male = true;
+    let person = Person::of(&player.character);
+    r.hub.handle(Message::Created(person));
+    r.settle();
+    assert_eq!(sexes(&mut r)[&key], 1);
+    r.hub.save();
+    r.settle();
+    let kept = r.database.records[&("guild".to_owned(), guild)].data.clone().unwrap();
+    let kept: serde_json::Value = serde_json::from_str(&kept).unwrap();
+    let members = kept["member"].as_array().unwrap();
+    assert_eq!(members.iter().find(|m| m["char_id"] == 1002).unwrap()["gender"], 1, "{kept}");
+    r.back(1, 2);
+    r.check();
     // The member leaves.
     r.send(2, Packet::new(0x0159).l(guild).l(2).l(1002).text("bye", 40));
     r.check();
