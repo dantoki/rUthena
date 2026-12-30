@@ -202,9 +202,14 @@ impl Map {
             if MARKS.iter().any(|m| packet.starts_with(&m.to_le_bytes())) && self.players.contains_key(&id) {
                 self.engine.marked.insert(id);
             }
+            // Somebody who loads the map is not among those who are there.
+            let alone = (name("AREA") || name("AREA_WOSC")) && self.players.get(&id).is_some_and(|p| !p.loaded);
+            if alone {
+                self.send_to(id, &packet);
+            }
             self.show(pos, except, &packet);
         } else if name("ALL_SAMEMAP") {
-            self.players.values().filter(|p| p.loaded).for_each(|p| p.send(packet.clone()));
+            self.players.values().for_each(|p| p.send(packet.clone()));
         } else if name("ALL_CLIENT") && self.engine.from_hub {
             self.players.values().for_each(|p| p.send(packet.clone()));
         } else if name("ALL_CLIENT") {
@@ -835,7 +840,8 @@ impl Host for Map {
             EachPlayer | EachMonster | EachRegenerating => {
                 let known = self.engine.kinds;
                 let ids: Vec<u32> = match native {
-                    EachPlayer => self.players.values().filter(|p| p.loaded).map(Player::id).collect(),
+                    // Those who load the map as well, as in rAthena.
+                    EachPlayer => self.players.keys().copied().collect(),
                     EachMonster => self.monsters.keys().copied().collect(),
                     _ => {
                         let things = self.engine.things.iter();

@@ -367,12 +367,12 @@ impl Map {
 
     /// Everyone here who belongs to a party or guild.
     pub(crate) fn members(&self, kind: super::Group, group: u32) -> impl Iterator<Item = &Player> {
-        self.players.values().filter(move |p| p.loaded && kind.of(p) == group)
+        self.players.values().filter(move |p| kind.of(p) == group)
     }
 
     /// The game masters here who listen to this party or guild.
     pub(crate) fn spies(&self, kind: super::Group, group: u32) -> impl Iterator<Item = &Player> {
         let which = matches!(kind, super::Group::Guild) as usize;
-        self.players.values().filter(move |p| p.loaded && p.spies[which] == group && kind.of(p) != group)
+        self.players.values().filter(move |p| p.spies[which] == group && kind.of(p) != group)
     }
 }

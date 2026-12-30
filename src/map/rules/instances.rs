@@ -168,12 +168,18 @@ impl Server {
 
     pub(super) fn enter(&mut self, saved: Saved) {
         let id = saved.character.account_id;
+        self.connect(saved);
+        self.arrives(id);
+    }
+
+    /// Comes in, but does not load the map yet.
+    pub(super) fn connect(&mut self, saved: Saved) {
+        let id = saved.character.account_id;
         let (outbox, packets) = Outbox::new();
         self.connections += 1;
         let link = ClientLink::new(self.connections, outbox);
         self.world.handle().enter(saved, link.clone()).unwrap();
         self.clients.insert(id, Client { link, packets, seen: Vec::new() });
-        self.arrives(id);
     }
 
     /// Waits for the packet that names the next map, and loads it.

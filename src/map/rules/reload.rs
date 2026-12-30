@@ -282,3 +282,82 @@ fn rates() {
     assert_eq!(s.drops_seen(1, NEW_MAP), 0);
     s.check();
 }
+
+const CRIER: &str = r#"prontera,150,150,4	script	Crier	100,{
+	mapannounce "prontera", "crier to all", 0;
+	addrid(0);
+	$@heard++;
+	end;
+}
+"#;
+
+/// Commands for everyone reach those who are between two maps, as in rAthena.
+fn between_maps(ruleset: Ruleset) {
+    let mut s = Server::with(ruleset, CRIER);
+    s.enter(Server::person(1, "prontera", Pos::new(150, 146)));
+    s.enter(Server::person(2, "gef_fild10", Pos::new(241, 199)));
+    let leaves = |s: &mut Server, map: &str| {
+        s.forget();
+        s.ask(2, MapRequest::Chat(format!("Player2 : @warp {map} 155 180").into_bytes()));
+        s.wait_for(2, "the way", |p| command(p) == NEW_MAP);
+    };
+    let life = |s: &Server| s.world.handle().game().online(2).map(|o| o.map);
+
+    leaves(&mut s, "prontera");
+    s.ask(1, MapRequest::Chat(b"Player1 : @localbroadcast hear all".to_vec()));
+    s.hears(2, "hear all");
+    let crier = s.npc("Crier");
+    s.click(1, crier);
+    s.hears(2, "crier to all");
+    s.does(1, "@who", "Player2");
+    // Judged on the way: dead on arrival, with the choice where to go.
+    s.does(1, "@doommap", "Judgement has passed");
+    s.hears(2, "The holy messenger has given judgement");
+    s.look();
+    s.clients.get_mut(&2).unwrap().seen.clear();
+    s.ask(2, MapRequest::Loaded);
+    s.wait_for(2, "the end", |p| command(p) == VANISH && p[2..7] == [2, 0, 0, 0, 1]);
+    s.does(1, "@raise", "Mercy has been granted");
+    s.hears(2, "Mercy has been shown");
+
+    // Called while they load a map, players hear of it when they are done.
+    leaves(&mut s, "gef_fild10");
+    s.does(1, "@recallall", "All characters recalled");
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    s.look();
+    assert_eq!(s.drops_seen(2, NEW_MAP), 0);
+    s.ask(2, MapRequest::Loaded);
+    assert_eq!(s.arrives(2), "prontera");
+    assert_eq!(life(&s).as_deref(), Some("prontera"));
+    s.does(2, "@where Player2", "prontera 150 146");
+
+    // One on the way, and one who has only just come in.
+    leaves(&mut s, "gef_fild10");
+    s.connect(Server::person(3, "prontera", Pos::new(150, 140)));
+    s.wait_for(3, "the first map", |p| command(p) == NEW_MAP);
+    s.does(1, "@kickall", "All players have been kicked");
+    for id in [2, 3] {
+        s.wait_for(id, "the end", |p| command(p) == 0x0081);
+        let link = s.clients.remove(&id).unwrap().link;
+        s.world.handle().disconnect(id, &link);
+    }
+    s.until("nobody else", |s| s.saved.contains_key(&2) && s.saved.contains_key(&3));
+    assert_eq!((&*s.saved[&2].character.map, s.saved[&2].character.hp > 0), ("gef_fild10", true));
+    // They come back as they were.
+    for id in [2, 3] {
+        let saved = s.saved.remove(&id).unwrap();
+        s.enter(saved);
+    }
+    s.does(3, "@where Player2", "gef_fild10");
+    s.check();
+}
+
+#[test]
+fn between_maps_renewal() {
+    between_maps(Ruleset::Renewal);
+}
+
+#[test]
+fn between_maps_pre_renewal() {
+    between_maps(Ruleset::PreRenewal);
+}

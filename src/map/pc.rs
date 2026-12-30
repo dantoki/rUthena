@@ -143,6 +143,11 @@ pub struct Player {
     pub(crate) walk: Option<Walk>,
     /// The client finished loading; only then do others see the player.
     pub(crate) loaded: bool,
+    /// The client loads a map, this one or one before it.
+    pub(crate) loading: bool,
+    /// The place changed while the client loaded a map. It hears of that when
+    /// it is done, as in rAthena.
+    pub(crate) moved: bool,
     /// The one-time packets after login were sent.
     pub(crate) greeted: bool,
     /// A reload closed the player's shop, which opens again after it.
@@ -211,6 +216,8 @@ impl Player {
             returns: None,
             walk: None,
             loaded: false,
+            loading: false,
+            moved: false,
             greeted: false,
             reopens: false,
             chat_tokens: crate::map::CHAT_BURST,

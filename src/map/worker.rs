@@ -1026,7 +1026,7 @@ impl Worker {
     fn gather(&mut self, gather: &Gather) {
         let now = self.now();
         let mut replies = Vec::new();
-        for map in self.maps.values_mut().filter(|m| m.players().any(|p| p.loaded)) {
+        for map in self.maps.values_mut().filter(|m| m.players().next().is_some()) {
             match catch_unwind(AssertUnwindSafe(|| map.gathered(gather, now))) {
                 Ok(lines) => replies.push(lines),
                 Err(_) => {

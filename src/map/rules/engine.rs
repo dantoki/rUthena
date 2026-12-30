@@ -1175,6 +1175,10 @@ impl Map {
         self.push_items(id);
         let args = [i64::from(c.account_id), c.id.into(), i64::from(c.male)].map(Value::Int);
         self.rule("host_player", &mut [Value::Obj(object), args[0], args[1], args[2]]);
+        // Between two maps, the rules know somebody who is on none.
+        if !self.players.get(&id)?.loaded {
+            self.set(object, "prev", Value::Null);
+        }
         let items = self.engine.units.remove(&id).map(|u| u.items).unwrap_or_default();
         self.register(id, object)?;
         if let Some(unit) = self.engine.units.get_mut(&id) {
@@ -1320,6 +1324,13 @@ impl Map {
             map.rule("host_calc", &mut [Value::Obj(object), Value::Int(0)]);
             map.engine.outdated.push(id);
         });
+    }
+
+    /// A player whom the rules know already has loaded the map.
+    pub(crate) fn put_player(&mut self, id: u32) {
+        if let Some(object) = self.engine.units.get(&id).map(|u| u.object) {
+            self.set(object, "prev", Value::Obj(object));
+        }
     }
 
     /// Runs the calculation for everyone who needs it.

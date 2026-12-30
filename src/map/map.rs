@@ -381,7 +381,8 @@ impl Map {
             }
         }
         player.saved.character.map.clone_from(&self.name);
-        if !player.greeted {
+        player.moved = std::mem::replace(&mut player.loading, true);
+        if !player.greeted && !player.moved {
             player.recalculate(&self.game.data);
             let pos = player.pos();
             player.send(server::map_account(player.id()));
@@ -391,9 +392,9 @@ impl Map {
                 player.send(server::friends_empty());
             }
         }
-        // Clients only know the map that an instance copies.
-        let source = self.dungeon.as_ref().and_then(|d| d.place(&self.name)).map(|p| p.source.as_str());
-        player.send(server::change_map(source.unwrap_or(&self.name), player.pos()));
+        if !player.moved {
+            player.send(self.way_here(player.pos()));
+        }
         let id = player.id();
         self.players.insert(id, player);
         self.note_talk(id);
@@ -434,6 +435,13 @@ impl Map {
         }
         self.count_players();
         Some(player)
+    }
+
+    /// Tells a client to load this map.
+    fn way_here(&self, pos: Pos) -> Bytes {
+        // Clients only know the map that an instance copies.
+        let source = self.dungeon.as_ref().and_then(|d| d.place(&self.name)).map(|p| p.source.as_str());
+        server::change_map(source.unwrap_or(&self.name), pos)
     }
 
     /// On some maps, players who log out do not come back to the same place.
@@ -554,7 +562,13 @@ impl Map {
         let Some(player) = self.players.get_mut(&id) else {
             return;
         };
+        if std::mem::take(&mut player.moved) {
+            let way = self.way_here(self.players[&id].pos());
+            return self.players[&id].send(way);
+        }
         player.loaded = true;
+        player.loading = false;
+        self.put_player(id);
         self.recalculate_stale();
         let Some(player) = self.players.get_mut(&id) else {
             return;
@@ -577,6 +591,10 @@ impl Map {
         self.show_surroundings(id, None, pos, now);
         self.show_things(id, None, pos);
         self.arrived(id, first);
+        // Whoever dies on the way has to choose where to go from here.
+        if let Some(player) = self.players.get(&id).filter(|p| p.is_dead()) {
+            player.send(server::vanish(id, Vanish::Died));
+        }
         let renewed = self.players.get_mut(&id).is_some_and(|p| std::mem::take(&mut p.reopens));
         if first || renewed {
             self.reopen_shop(id, renewed);
@@ -1109,7 +1127,7 @@ impl Map {
                 let inside = |p: &&Player| (a.x..=b.x).contains(&p.pos().x) && (a.y..=b.y).contains(&p.pos().y);
                 self.players.values().filter(|p| p.loaded).filter(inside).for_each(|p| p.send(packet.clone()));
             }
-            Order::Show(packet) => self.players.values().filter(|p| p.loaded).for_each(|p| p.send(packet.clone())),
+            Order::Show(packet) => self.players.values().for_each(|p| p.send(packet.clone())),
             Order::WarpAll { area, map, pos } => {
                 let inside = |p: &&Player| {
                     let at = p.pos();
