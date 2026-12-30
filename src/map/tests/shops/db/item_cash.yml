@@ -8,3 +8,9 @@ Body:
     Items:
       - Item: Red_Potion
         Price: 10
+  - Tab: Sale
+    Items:
+      - Item: Apple
+        Price: 5
+      - Item: Sword
+        Price: 3

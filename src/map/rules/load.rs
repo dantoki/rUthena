@@ -173,6 +173,7 @@ const WRAPPED: [(&str, &[&str]); 14] = [
         "clif",
         &[
             "clif_refresh(",
+            "clif_sale_amount(",
             "clif_skill_nodamage(",
             "clif_parse_WisMessage(",
             "clif_parse_stylist_buy(",
@@ -277,8 +278,9 @@ pub fn load(source: &Source, names: &Names, rates: Rates) -> anyhow::Result<Rule
     let host = own("host.hpp", include_str!("host.hpp"));
     let own_commands = own("commands.hpp", include_str!("commands.hpp"));
     let vendors = own("vendors.hpp", include_str!("vendors.hpp"));
+    let sales = own("sales.hpp", include_str!("sales.hpp"));
     let battles = own("battleground.hpp", include_str!("battleground.hpp"));
-    files.splice(HEADERS.len()..HEADERS.len(), [shared.clone(), host, battles, vendors, own_commands]);
+    files.splice(HEADERS.len()..HEADERS.len(), [shared.clone(), host, battles, vendors, sales, own_commands]);
     let mut defines = vec![("PACKETVER", CLIENT)];
     if source.ruleset == Ruleset::PreRenewal {
         defines.push(("PRERE", 1));

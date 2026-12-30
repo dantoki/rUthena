@@ -71,3 +71,4 @@ INSERT INTO guild_emblems VALUES ('World', 3, 'BMP', x'424d00ff', 4), ('World', 
 INSERT INTO user_configs VALUES ('World', 2000000, '{"keys":[1]}'), ('World', 2000009, '{}');
 INSERT INTO char_configs VALUES ('World', 2000000, 150000, '{"a":1}'), ('World', 2000000, 150001, '{"not":"owned"}');
 INSERT INTO merchant_configs VALUES ('World', 2000000, 150000, 1, '{"shop":2}'), ('World', 2000000, 150000, 2, 'damaged');
+INSERT INTO sales VALUES (512, NOW(), NOW() + INTERVAL 5 DAY, 30), (513, NOW() - INTERVAL 5 DAY, NOW() - INTERVAL 1 DAY, 3);

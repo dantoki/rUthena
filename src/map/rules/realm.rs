@@ -13,7 +13,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use super::command::Goal;
 use super::tests::{MAP, SWORDMAN, Scene, TOWN, all, game, on_map_thread};
-use super::{Castles, Hub, Message, Outside, Person, Stocks, To};
+use super::{Castles, Hub, Message, Outside, Person, Sales, Stocks, To};
 use crate::Packets;
 use crate::map::{Effect, Order};
 use crate::pc::{Saved, Skill, Stack};
@@ -144,6 +144,7 @@ impl Realm {
             stocks: Stocks::of(&records),
             battlegrounds: Default::default(),
             vendors: Default::default(),
+            sales: Sales::of(&records),
         });
         scenes.iter_mut().for_each(|s| s.map.exits = Some(exits.clone()));
         let said = Said::default();

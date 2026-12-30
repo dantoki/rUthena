@@ -115,6 +115,7 @@ async fn a_server_moves_to_rusthena() {
         ("guilds", 1),
         ("letters", 1),
         ("auctions", 1),
+        ("sales of the cash shop", 1),
         ("pets", 2),
     ] {
         assert_eq!(report.taken(what), count, "{what}");
@@ -221,6 +222,7 @@ async fn a_server_moves_to_rusthena() {
     assert_eq!(record(&db, "homunculus", 31).await["exp"], 5_000_000_000u64);
     assert_eq!(record(&db, "mailbox", 150_000).await, json!({ "ids": [1] }));
     assert_eq!(record(&db, "mail", 1).await["item"][1]["amount"], 5);
+    assert_eq!(record(&db, "sale", 512).await["amount"], json!(30));
     let auction = record(&db, "auction", 1).await;
     assert_eq!((&auction["seller_id"], &auction["item"]["nameid"]), (&json!(150_000), &json!(1201)));
     assert_eq!((&auction["item"]["amount"], &auction["price"]), (&json!(1), &json!(300)));

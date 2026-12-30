@@ -33,7 +33,7 @@ use crate::plugins::{self, Instances, Loader};
 use crate::reload::{self, Origin, Renewal, What};
 use crate::rules::command::{Gather, Goal, Online, Visit};
 use crate::rules::{
-    AUTOTRADE, Battlegrounds, Castles, Group, Hub, Message, Outside, Person, Rules, Stocks, To, Vendors,
+    AUTOTRADE, Battlegrounds, Castles, Group, Hub, Message, Outside, Person, Rules, Sales, Stocks, To, Vendors,
 };
 use crate::waiting::{Address, Reply, Rows};
 
@@ -187,11 +187,16 @@ pub(crate) struct Exits {
     pub stocks: Stocks,
     pub battlegrounds: Battlegrounds,
     pub vendors: Vendors,
+    pub sales: Sales,
 }
 
 impl Exits {
     pub fn save(&self, changes: Changes) {
         let _ = self.events.send(WorldEvent::Save(changes));
+    }
+
+    pub fn save_record(&self, record: Record) {
+        self.save(Changes { records: vec![record], ..Changes::default() });
     }
 
     pub fn hub(&self, message: Message) {
@@ -388,6 +393,7 @@ impl World {
         let (to_hub, hub_inbox) = channel();
         let castles = Castles::of(&records);
         let stocks = Stocks::of(&records);
+        let sales = Sales::of(&records);
         let hub = game.rules.is_some().then_some(to_hub);
         let exits = Arc::new(Exits {
             events: events.clone(),
@@ -396,6 +402,7 @@ impl World {
             stocks,
             battlegrounds: Default::default(),
             vendors: Default::default(),
+            sales,
         });
         for map in owned.iter_mut().flat_map(HashMap::values_mut) {
             map.exits = Some(exits.clone());

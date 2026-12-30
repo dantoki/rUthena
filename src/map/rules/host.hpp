@@ -3239,18 +3239,6 @@ int32 pc_paycash(map_session_data* sd, int32 price, int32 points, e_log_pick_typ
 		return -1;
 	return original_pc_paycash(sd, price, points, type);
 }
-// A list that repeats an item often enough costs nothing after an overflow.
-bool original_cashshop_buylist(map_session_data* sd, uint32 points, int32 n, const PACKET_CZ_SE_PC_BUY_CASHITEM_LIST_sub* list);
-bool cashshop_buylist(map_session_data* sd, uint32 points, int32 n, const PACKET_CZ_SE_PC_BUY_CASHITEM_LIST_sub* list) {
-	if (n > MAX_INVENTORY || !sd->state.cashshop_open) {
-		clif_cashshop_result(sd, 0, CASHSHOP_RESULT_ERROR_UNKNOWN);
-		return false;
-	}
-	bool done = original_cashshop_buylist(sd, points, n, list);
-	chrif_save(sd, CSAVE_NORMAL);
-	return done;
-}
-
 // Only at a stylist, and what was paid is saved before a letter brings the hat.
 void original_clif_parse_stylist_buy(int32 fd, map_session_data* sd);
 void clif_parse_stylist_buy(int32 fd, map_session_data* sd) {

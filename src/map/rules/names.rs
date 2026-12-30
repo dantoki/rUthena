@@ -209,6 +209,13 @@ natives! {
     ShopNote: "host_shop_note",
     ShopRead: "host_shop_read",
     ShopFind: "host_shop_find",
+    /// The Sale tab of the cash shop, which all maps share.
+    SaleLook: "host_sale",
+    SaleAdd: "host_sale_add",
+    SaleRemove: "host_sale_remove",
+    SaleTake: "host_sale_take",
+    SaleSettle: "host_sale_settle",
+    SalesRunning: "host_sales_running",
     ShowEmblem: "clif_guild_emblem_area",
     /// Whether an NPC listens to whispers.
     ListensNpc: "host_npc_listens",

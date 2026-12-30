@@ -28,6 +28,8 @@ const FAMOUS: usize = 10;
 /// What the table of auctions leaves out, as it is the same for each.
 const OFFERED: &str = ", 1 AS amount, 1 AS identify, 0 AS equip, 0 AS expire_time, 0 AS bound, 0 AS favorite";
 
+const SALE: &str = ", CAST(UNIX_TIMESTAMP(`start`) AS SIGNED) AS starts, CAST(UNIX_TIMESTAMP(`end`) AS SIGNED) AS ends";
+
 pub struct Groups {
     pub parties: Vec<Row>,
     pub guilds: Vec<Row>,
@@ -49,6 +51,8 @@ pub struct Groups {
     letters: Vec<Row>,
     attachments: HashMap<i64, Vec<Stack>>,
     auctions: Vec<Row>,
+    /// What the cash shop has on sale.
+    sales: Vec<Row>,
     /// The last number each kind of record used, in the order of the hub.
     last: [u64; 6],
 }
@@ -87,6 +91,7 @@ impl Groups {
             letters: source.all("mail", "", "ORDER BY id").await?,
             attachments,
             auctions: source.all("auction", OFFERED, "ORDER BY auction_id").await?,
+            sales: source.all("sales", SALE, "WHERE `end` > NOW() AND amount > 0 ORDER BY nameid").await?,
             last: ["party", "guild", "pet", "homunculus", "mercenary", "elemental"].map(|table| source.last(table)),
         })
     }
@@ -114,6 +119,12 @@ impl Groups {
         orphans("achievements", &self.achievements, report);
         self.letters(&ids, known, &mut out, report);
         self.auctions(&ids, known, &mut out, report);
+        for row in &self.sales {
+            let sale =
+                json!({ "start": row.number("starts"), "end": row.number("ends"), "amount": row.small("amount") });
+            out.push(record("sale", row.id("nameid"), sale));
+        }
+        report.count("sales of the cash shop", self.sales.len());
         out.push(record("fame", 1, json!({ "list": famous(heroes) })));
         out
     }

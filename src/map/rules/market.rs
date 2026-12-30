@@ -1293,6 +1293,93 @@ fn cash_shops(ruleset: Ruleset) {
     assert!(r.sees(1, "left 25 985"));
 }
 
+/// Few of each, for a while, and the same ones on all maps.
+fn sales(ruleset: Ruleset) {
+    const SALE: u16 = 8;
+    let mut r = Realm::new(ruleset);
+    r.join(0, 1, &[]);
+    r.join(1, 2, &[]);
+    r.in_database();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as u32;
+    let add = |r: &mut Realm, item: u32, amount: u32, start: u32| {
+        r.screen(1);
+        r.send(1, Packet::new(0x0a3d).l(1).l(item).l(amount).l(start).w(2));
+        r.check();
+        r.got(1, 0x09af).first().map(|p| p[2])
+    };
+    // The window is for game masters.
+    assert_eq!(add(&mut r, APPLE, 10, now + 5), None);
+    r.script(1, "atcommand \"@limitedsale\";");
+    r.check();
+    assert!(has(&r.screen(1), 0x09b5));
+    let start = now + 600;
+    let bad = [(POTION, 5, start), (APPLE, 0, start), (APPLE, u32::MAX, start), (APPLE, 5, now - 100)];
+    for (item, amount, start) in bad {
+        assert_eq!(add(&mut r, item, amount, start), Some(1), "{item} {amount} {start}");
+    }
+    assert_eq!(add(&mut r, SWORD, 5, start), Some(0), "{}", r.story(1));
+    assert_eq!(add(&mut r, SWORD, 5, start), Some(2));
+    // One that runs already.
+    let exits = r.scenes[0].map.exits.clone().unwrap();
+    assert!(exits.sales.add(APPLE, [i64::from(now) - 5, i64::from(now) + 600, 10], |r| exits.save_record(r)));
+    r.screen(2);
+    r.wait(300);
+    for id in [1, 2] {
+        let seen = r.screen(id);
+        assert!(has(&seen, 0x09b2) && has(&seen, 0x09c4), "{}", r.story(id));
+    }
+    let buy = |id: u32, items: &[(u32, u32)], r: &mut Realm| {
+        let packet = Packet::new(0x0848).w(items.len() as u16).l(0);
+        let packet = items.iter().fold(packet, |p, (item, amount)| p.l(*item).l(*amount).w(SALE));
+        r.screen(id);
+        r.send(id, packet.sized());
+        r.check();
+    };
+    for id in [1, 2] {
+        r.script(id, "#CASHPOINTS = 100;");
+        r.send(id, Packet::new(0x0b6d).l(0));
+        r.check();
+    }
+    let stored = |r: &Realm| {
+        let sale = r.database.records.values().find(|r| r.kind == "sale" && r.id == APPLE)?;
+        let sale: serde_json::Value = serde_json::from_str(sale.data.as_deref()?).unwrap();
+        sale["amount"].as_i64()
+    };
+    r.screen(2);
+    buy(1, &[(APPLE, 3)], &mut r);
+    assert_eq!((r.amount(1, APPLE), stored(&r)), (3, Some(7)), "{}", r.story(1));
+    // Everyone hears how many are left.
+    r.wait(300);
+    let left = r.got(2, 0x09c4);
+    assert_eq!(left.last().map(|p| number(p, 6)), Some(7), "{}", r.story(2));
+    // More than there are, also in parts, and one whose time has not come.
+    for items in [&[(APPLE, 8)][..], &[(APPLE, 4), (APPLE, 4)], &[(APPLE, 1), (SWORD, 1)], &[(APPLE, u32::MAX)]] {
+        buy(2, items, &mut r);
+        assert_eq!((r.amount(2, APPLE), stored(&r)), (0, Some(7)), "{items:?}");
+    }
+    // Too expensive for them: nothing is gone.
+    r.script(2, "#CASHPOINTS = 10;");
+    buy(2, &[(APPLE, 5)], &mut r);
+    assert_eq!((r.amount(2, APPLE), stored(&r)), (0, Some(7)));
+    r.script(2, "#CASHPOINTS = 100;");
+    buy(2, &[(APPLE, 3), (APPLE, 4)], &mut r);
+    assert_eq!((r.amount(2, APPLE), stored(&r)), (7, None), "{}", r.story(2));
+    r.wait(300);
+    assert!(has(&r.screen(1), 0x09b3));
+    buy(1, &[(APPLE, 1)], &mut r);
+    assert_eq!(r.amount(1, APPLE), 3);
+    // It is still planned after a restart, until someone removes it.
+    let mut r = r.restart(ruleset);
+    r.back(0, 1);
+    assert!(r.scenes[0].map.exits.as_ref().unwrap().sales.get(SWORD).is_some_and(|s| s.amount == 5));
+    r.send(1, Packet::new(0x09b0).l(1).l(SWORD));
+    assert!(r.database.records.values().any(|r| r.kind == "sale"));
+    r.script(1, "atcommand \"@limitedsale\";");
+    r.send(1, Packet::new(0x09b0).l(1).l(SWORD));
+    r.check();
+    assert!(!r.database.records.values().any(|r| r.kind == "sale" && r.data.is_some()));
+}
+
 /// New hair, and a hat that comes with a letter.
 fn stylists() {
     let mut r = Realm::new(Ruleset::Renewal);
@@ -1549,6 +1636,7 @@ fn stylists_renewal() {
 }
 in_both! {
     cash_shops: cash_shops_renewal cash_shops_pre_renewal,
+    sales: sales_renewal sales_pre_renewal,
     letters_that_miss_their_reader: missed_letters_renewal missed_letters_pre_renewal,
     more_places: more_places_renewal more_places_pre_renewal,
     no_trades_in_dialogues: no_trades_renewal no_trades_pre_renewal,

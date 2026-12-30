@@ -153,6 +153,7 @@ pub fn replaced() -> BTreeMap<String, &'static str> {
         ("commands.hpp", include_str!("commands.hpp")),
         ("battleground.hpp", include_str!("battleground.hpp")),
         ("vendors.hpp", include_str!("vendors.hpp")),
+        ("sales.hpp", include_str!("sales.hpp")),
         ("hub.hpp", include_str!("hub.hpp")),
     ];
     let own = own.into_iter().flat_map(|(file, text)| {

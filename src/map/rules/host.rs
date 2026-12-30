@@ -607,6 +607,38 @@ impl Host for Map {
                 }
                 Value::Null
             }
+            SaleLook => {
+                let sale = self.exits.as_ref().and_then(|e| e.sales.get(int(0).ok()? as u32));
+                let numbers = sale.map(|s| [s.start, s.end, s.amount]);
+                Value::Int(numbers.map_or(-1, |n| n.get(int(1).unwrap_or(0) as usize).copied().unwrap_or(-1)))
+            }
+            SaleAdd => {
+                let (item, sale) = (int(0)? as u32, [int(1)?, int(2)?, int(3)?]);
+                let Some(exits) = &self.exits else { return Ok(false.into()) };
+                exits.sales.add(item, sale, |r| exits.save_record(r)).into()
+            }
+            SaleRemove => {
+                let item = int(0)? as u32;
+                self.exits.as_ref().is_some_and(|e| e.sales.remove(item, |r| e.save_record(r))).into()
+            }
+            SaleTake => {
+                let (item, amount) = (int(0)? as u32, int(1)?);
+                self.exits.as_ref().is_some_and(|e| e.sales.take(item, amount, |r| e.save_record(r))).into()
+            }
+            SaleSettle => {
+                let (item, left) = (int(0)? as u32, int(1)?);
+                if let Some(exits) = &self.exits {
+                    exits.sales.settle(item, left, |r| exits.save_record(r));
+                }
+                Value::Null
+            }
+            SalesRunning => {
+                let running = self.exits.as_ref().map_or_else(Vec::new, |e| e.sales.running());
+                if let Some(Node::List { values, .. }) = self.engine.state.store.node_mut(object(args, 0)?) {
+                    *values = running.into_iter().map(|id| Value::Int(id.into())).collect();
+                }
+                Value::Null
+            }
             TellStock => {
                 let unit = object(args, 0)?;
                 self.tell_stock(unit);

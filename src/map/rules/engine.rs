@@ -167,6 +167,8 @@ pub(crate) struct Engine {
     castles: u64,
     /// The same about battlegrounds, and the team and queue of players here.
     battles: u64,
+    /// The same about the Sale tab of the cash shop.
+    sales: u64,
     pub(super) sides: HashMap<u32, (i64, i64)>,
     /// The version of the bound commands the rules know.
     pub(super) bindings: u64,
@@ -541,6 +543,7 @@ impl Map {
         if self.engine.depth == 1 {
             self.look_at_castles();
             self.look_at_battles();
+            self.look_at_sales();
             self.look_at_instances();
             self.look_at_talks();
         }
@@ -703,6 +706,16 @@ impl Map {
             }
         }
         true
+    }
+
+    /// Tells the players here what is on sale now.
+    fn look_at_sales(&mut self) {
+        let Some(exits) = &self.exits else { return };
+        let version = exits.sales.version(|record| exits.save_record(record));
+        if version != self.engine.sales && self.has_rules() {
+            self.engine.sales = version;
+            self.rule("host_show_sales", &mut []);
+        }
     }
 
     fn make_list(&mut self, values: impl Iterator<Item = i64>) -> Obj {

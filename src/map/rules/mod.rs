@@ -35,6 +35,7 @@ pub use hub::Person;
 pub(crate) use hub::{Hub, Message, Outside, To};
 pub(crate) use load::{barters, texts};
 pub use load::{load, settings};
+pub(crate) use sales::Sales;
 pub(crate) use stocks::{AUTOTRADE, Stocks};
 pub(crate) use vendors::Vendors;
 
@@ -105,6 +106,7 @@ mod market;
 mod realm;
 #[cfg(test)]
 mod reload;
+mod sales;
 #[cfg(test)]
 mod scripting;
 #[cfg(test)]
