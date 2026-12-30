@@ -220,6 +220,20 @@ fn mend(file: &str, text: &mut String) -> anyhow::Result<()> {
         anyhow::ensure!(text.contains(RECORD), "the rules have no {RECORD}");
         *text = text.replace(RECORD, "struct map_data *mapdata = map_getmapdata(m);");
     }
+    if file.ends_with("map/status.cpp") {
+        // A bug of rAthena: the tables of a job end at its highest level, and
+        // players above it read past them. There rAthena finds the zeros that
+        // stood there before the tables were cut.
+        for table in ["base_hp", "base_sp", "base_ap"] {
+            let read = format!("double dmax = job->{table}[level];");
+            anyhow::ensure!(text.contains(&read), "the rules have no {read}");
+            *text =
+                text.replace(&read, &format!("double dmax = level < job->{table}.size() ? job->{table}[level] : 0;"));
+        }
+        const BONUS: &str = "if( job_info != nullptr ){";
+        anyhow::ensure!(text.contains(BONUS), "the rules have no {BONUS}");
+        *text = text.replace(BONUS, "if( job_info != nullptr && sd->status.job_level <= job_info->job_bonus.size() ){");
+    }
     Ok(())
 }
 

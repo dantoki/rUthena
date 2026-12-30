@@ -11,6 +11,8 @@ pub enum Tok {
     Name(Sym),
     Int(i64),
     Float(f64),
+    /// With an `f` behind it.
+    Single(f64),
     Str(Sym),
     P(&'static str),
 }
@@ -52,13 +54,20 @@ fn number(text: &str) -> (Tok, usize) {
         return (Tok::Int(value as i64), end);
     }
     let plain = word.trim_end_matches(['u', 'l', 'f']);
+    let single = word.ends_with('f');
     if word.contains('.') || word.contains('e') || word.ends_with('f') {
         // An exponent may have a sign, which the scan above stops at.
         if word.ends_with('e') && matches!(bytes.get(end), Some(b'-' | b'+')) {
             let digits = bytes[end + 1..].iter().take_while(|c| c.is_ascii_digit()).count();
             let full = format!("{plain}{}", &text[end..end + 1 + digits]);
             end += 1 + digits;
+            if matches!(bytes.get(end), Some(b'f' | b'F')) {
+                return (Tok::Single(full.parse::<f32>().unwrap_or(0.0).into()), end + 1);
+            }
             return (Tok::Float(full.parse().unwrap_or(0.0)), end);
+        }
+        if single {
+            return (Tok::Single(plain.parse::<f32>().unwrap_or(0.0).into()), end);
         }
         return (Tok::Float(plain.parse().unwrap_or(0.0)), end);
     }
@@ -71,7 +80,7 @@ fn number(text: &str) -> (Tok, usize) {
 fn quoted(text: &str) -> (String, usize) {
     let quote = text.as_bytes()[0] as char;
     let mut out = String::new();
-    let mut chars = text.char_indices().skip(1);
+    let mut chars = text.char_indices().skip(1).peekable();
     while let Some((at, c)) = chars.next() {
         match c {
             '\\' => match chars.next().map(|c| c.1) {
@@ -82,7 +91,20 @@ fn quoted(text: &str) -> (String, usize) {
                 Some('b') => out.push('\x08'),
                 Some('v') => out.push('\x0b'),
                 Some('f') => out.push('\x0c'),
-                Some('0') => out.push('\0'),
+                Some('e') => out.push('\x1b'),
+                // Up to three digits, or all that follow an `x`.
+                Some(first @ ('0'..='7' | 'x')) => {
+                    let (base, most, mut code) = match first.to_digit(8) {
+                        Some(digit) => (8, 2, digit),
+                        None => (16, usize::MAX, 0),
+                    };
+                    for _ in 0..most {
+                        let Some(digit) = chars.peek().and_then(|c| c.1.to_digit(base)) else { break };
+                        code = code.wrapping_mul(base) + digit;
+                        chars.next();
+                    }
+                    out.push(char::from(code as u8));
+                }
                 Some(other) => out.push(other),
                 None => break,
             },
@@ -142,7 +164,8 @@ fn line_tokens(line: &str, number_of: u32, names: &mut Names, out: &mut Vec<Toke
             (Tok::Str(names.add(&text)), len)
         } else if c == '\'' {
             let (text, len) = quoted(rest);
-            (Tok::Int(text.chars().next().map_or(0, |c| c as i64)), len)
+            // A `char` has a sign.
+            (Tok::Int(text.chars().next().map_or(0, |c| c as u8 as i8 as i64)), len)
         } else if c == '#' || c == '\\' || c == '@' {
             // Only in macros that are never used here.
             (Tok::P("#"), 1)

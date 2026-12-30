@@ -11,7 +11,10 @@ pub enum Ty {
     Bool,
     /// Bits and whether it has a sign.
     Int(u8, bool),
+    /// `double`.
     Float,
+    /// `float`: kept as a `double` that was rounded.
+    Single,
     /// Everything that needs no conversion.
     Any,
 }
@@ -34,12 +37,51 @@ pub enum Op {
     Gt,
     Le,
     Ge,
+    // Numbers of 64 bits without a sign, where that makes a difference.
+    DivBig,
+    RemBig,
+    ShrBig,
+    LtBig,
+    GtBig,
+    LeBig,
+    GeBig,
+}
+
+impl Op {
+    /// The same for numbers without a sign.
+    pub fn big(self) -> Self {
+        match self {
+            Self::Div => Self::DivBig,
+            Self::Rem => Self::RemBig,
+            Self::Shr => Self::ShrBig,
+            Self::Lt => Self::LtBig,
+            Self::Gt => Self::GtBig,
+            Self::Le => Self::LeBig,
+            Self::Ge => Self::GeBig,
+            other => other,
+        }
+    }
+
+    pub fn plain(self) -> Self {
+        match self {
+            Self::DivBig => Self::Div,
+            Self::RemBig => Self::Rem,
+            Self::ShrBig => Self::Shr,
+            Self::LtBig => Self::Lt,
+            Self::GtBig => Self::Gt,
+            Self::LeBig => Self::Le,
+            Self::GeBig => Self::Ge,
+            other => other,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
 pub enum Expr {
     Int(i64),
     Float(f64),
+    /// `1.5f`.
+    Single(f64),
     Str(Sym),
     Null,
     This,
@@ -67,6 +109,8 @@ pub enum Expr {
     Step {
         by: i64,
         before: bool,
+        /// What the result has to fit into.
+        ty: Ty,
         place: Box<Expr>,
     },
     Call(Sym, Vec<Expr>, u32),
@@ -160,7 +204,7 @@ pub struct Function {
 /// A function inside a function. It shares the variables around it.
 #[derive(Debug)]
 pub struct Lambda {
-    pub params: Vec<u16>,
+    pub params: Vec<(u16, Ty)>,
     pub slots: u16,
     pub body: Vec<Stmt>,
 }

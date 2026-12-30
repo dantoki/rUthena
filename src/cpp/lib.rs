@@ -7,6 +7,7 @@
 
 mod ast;
 mod bytes;
+mod convert;
 mod digest;
 mod freeze;
 mod lex;

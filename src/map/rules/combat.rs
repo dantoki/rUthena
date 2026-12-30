@@ -13,10 +13,15 @@ const SWORD: u32 = 1101;
 const SHIRT: u32 = 2301;
 /// Gives strength.
 const RING: u32 = 2601;
+/// Together they give one more strength than the ears alone.
+const HELMET: u32 = 5653;
+const EARS: u32 = 5068;
 const BAPHOMET: u32 = 1039;
 const RIGHT_HAND: u32 = 2;
 const ARMOR: u32 = 16;
 const ACCESSORY: u32 = 8;
+const HEAD_TOP: u32 = 256;
+const HEAD_MID: u32 = 512;
 
 fn both(run: fn(Ruleset)) {
     on_map_thread(move || {
@@ -89,6 +94,42 @@ fn equipment_changes_what_a_player_can_do() {
         }
         assert_eq!(format!("{:?}", s.player(1).stats.derived), format!("{bare:?}"), "{ruleset:?}");
         assert_eq!(s.strength(1), strength);
+        s.check();
+    });
+}
+
+/// Two items that are worth more together.
+#[test]
+fn combos_give_their_bonus() {
+    both(|ruleset| {
+        let mut s = Scene::on(MAP, ruleset, &[]);
+        let _rx = s.join_as(fighter(1, Pos::new(50, 50), &[HELMET, EARS]));
+        s.wait(100);
+        let bare = s.strength(1);
+        s.request(1, MapRequest::Equip { slot: 1, location: HEAD_MID });
+        s.wait(100);
+        assert_eq!(s.strength(1), bare + 1, "{ruleset:?}");
+        s.request(1, MapRequest::Equip { slot: 0, location: HEAD_TOP });
+        s.wait(100);
+        assert_eq!(s.strength(1), bare + 2, "{ruleset:?}");
+        s.request(1, MapRequest::Unequip { slot: 0 });
+        s.wait(100);
+        assert_eq!(s.strength(1), bare + 1, "{ruleset:?}");
+        s.check();
+    });
+}
+
+/// The tables of a job end at its highest level.
+#[test]
+fn players_may_be_above_the_level_of_their_job() {
+    both(|ruleset| {
+        let mut s = Scene::on(MAP, ruleset, &[]);
+        let mut saved = fighter(1, Pos::new(50, 50), &[]);
+        saved.character.base_level = 210;
+        saved.character.job_level = 80;
+        let _rx = s.join_as(saved);
+        s.wait(100);
+        assert!(s.player(1).saved.character.max_hp > 0, "{ruleset:?}");
         s.check();
     });
 }

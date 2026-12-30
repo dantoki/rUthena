@@ -29,7 +29,21 @@ pub enum Kind {
     List(TypeId),
     /// A list whose length is the constant with this number.
     Sized(TypeId, u32),
-    Map(TypeId),
+    /// `std::set`, a list that keeps its order.
+    Set(TypeId),
+    Map(TypeId, Order),
+}
+
+/// How the entries of a map are sorted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Order {
+    /// `std::unordered_map`: C++ promises none, here it is that of insertion.
+    #[default]
+    None,
+    Number,
+    /// Numbers of 64 bits without a sign.
+    Unsigned,
+    Text,
 }
 
 /// Type 0 is always [`Kind::Any`].
@@ -116,7 +130,7 @@ impl Types {
     /// The start value of a type that is not [`inside`](Self::inside).
     pub fn start(&self, ty: TypeId) -> Value {
         match self.kind(ty) {
-            Kind::Num(Ty::Float) => Value::Float(0.0),
+            Kind::Num(Ty::Float | Ty::Single) => Value::Float(0.0),
             Kind::Num(_) | Kind::Bits(..) => Value::Int(0),
             _ => Value::Null,
         }
@@ -206,6 +220,7 @@ impl Node {
 #[derive(Debug, Clone, Default)]
 pub struct Map {
     pub of: TypeId,
+    order: Order,
     pub entries: Vec<(i64, Value)>,
     /// What the keys stand for if they are texts.
     pub texts: HashMap<i64, Box<str>, Plain>,
@@ -216,26 +231,54 @@ pub struct Map {
 const SMALL: usize = 24;
 
 impl Map {
-    pub fn new(of: TypeId) -> Self {
-        Self { of, ..Self::default() }
+    pub fn new(of: TypeId, order: Order) -> Self {
+        Self { of, order, ..Self::default() }
+    }
+
+    /// An empty one of the same kind.
+    pub fn like(other: &Self) -> Self {
+        Self::new(other.of, other.order)
+    }
+
+    /// Where a key is or belongs in a sorted map.
+    fn sorted(&self, key: i64) -> Result<usize, usize> {
+        match self.order {
+            Order::Unsigned => self.entries.binary_search_by_key(&(key as u64), |e| e.0 as u64),
+            Order::Text => {
+                let text = |key: i64| self.texts.get(&key).map_or("", |t| &**t);
+                self.entries.binary_search_by(|e| text(e.0).cmp(text(key)))
+            }
+            _ => self.entries.binary_search_by_key(&key, |e| e.0),
+        }
     }
 
     pub fn find(&self, key: i64) -> Option<usize> {
-        if self.entries.len() <= SMALL {
+        if matches!(self.order, Order::Number | Order::Unsigned) {
+            self.sorted(key).ok()
+        } else if self.entries.len() <= SMALL {
             self.entries.iter().position(|e| e.0 == key)
         } else {
             self.index.get(&key).map(|i| *i as usize)
         }
     }
 
+    /// The text of a key has to be in `texts` already.
     pub fn insert(&mut self, key: i64, value: Value) -> usize {
         if let Some(at) = self.find(key) {
             self.entries[at].1 = value;
             return at;
         }
+        if self.order != Order::None {
+            let at = self.sorted(key).unwrap_or_else(|at| at);
+            self.entries.insert(at, (key, value));
+            if self.order == Order::Text {
+                self.sort_out();
+            }
+            return at;
+        }
         self.entries.push((key, value));
         if self.entries.len() == SMALL + 1 {
-            self.index = self.entries.iter().enumerate().map(|(i, e)| (e.0, i as u32)).collect();
+            self.sort_out();
         } else if self.entries.len() > SMALL {
             self.index.insert(key, self.entries.len() as u32 - 1);
         }
@@ -244,8 +287,13 @@ impl Map {
 
     pub fn remove(&mut self, at: usize) {
         self.entries.remove(at);
+        self.sort_out();
+    }
+
+    /// Makes the index anew.
+    fn sort_out(&mut self) {
         self.index.clear();
-        if self.entries.len() > SMALL {
+        if self.entries.len() > SMALL && matches!(self.order, Order::None | Order::Text) {
             self.index = self.entries.iter().enumerate().map(|(i, e)| (e.0, i as u32)).collect();
         }
     }
@@ -265,6 +313,8 @@ pub struct Slot {
     marked: bool,
     /// A list without a length, which grows when it is used.
     pub open: bool,
+    /// A `std::set`.
+    pub sorted: bool,
     pub node: Node,
 }
 
@@ -311,7 +361,7 @@ impl Store {
         if place != Place::Temp {
             if let Some(at) = self.free.pop() {
                 let slot = &mut self.live[at as usize];
-                (slot.owner, slot.node, slot.open) = (owner, node, false);
+                (slot.owner, slot.node, slot.open, slot.sorted) = (owner, node, false, false);
                 return Obj::new(Place::Live, at, slot.age);
             }
             self.live.push(Slot { owner, node, ..Slot::default() });
@@ -406,14 +456,15 @@ impl Store {
         (!matches!(slot.node, Node::Free)).then_some(&mut slot.node)
     }
 
-    pub fn set_open(&mut self, obj: Obj) {
+    /// What is special about a new list.
+    pub fn set_kind(&mut self, obj: Obj, open: bool, sorted: bool) {
         let list = match obj.place() {
             Place::Fixed => return,
             Place::Live => &mut self.live,
             Place::Temp => &mut self.temp,
         };
         if let Some(slot) = list.get_mut(obj.at()) {
-            slot.open = true;
+            (slot.open, slot.sorted) = (open, sorted);
         }
     }
 

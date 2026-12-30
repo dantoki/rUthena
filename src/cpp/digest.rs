@@ -66,7 +66,7 @@ impl Scan<'_> {
                 match token.tok {
                     Tok::Name(name) | Tok::Str(name) => self.names.text(name).hash(&mut hasher),
                     Tok::Int(value) => value.hash(&mut hasher),
-                    Tok::Float(value) => value.to_bits().hash(&mut hasher),
+                    Tok::Float(value) | Tok::Single(value) => value.to_bits().hash(&mut hasher),
                     Tok::P(text) => text.hash(&mut hasher),
                 }
             }

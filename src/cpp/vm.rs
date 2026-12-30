@@ -197,7 +197,7 @@ pub(crate) fn binary(op: Op, a: Value, b: Value) -> Result<Value> {
         return whole(op, a.int()?, b.int()?);
     }
     let (a, b) = (number(a)?, number(b)?);
-    Ok(match op {
+    Ok(match op.plain() {
         Op::Add => Value::Float(a + b),
         Op::Sub => Value::Float(a - b),
         Op::Mul => Value::Float(a * b),
@@ -237,6 +237,23 @@ fn whole(op: Op, a: i64, b: i64) -> Result<Value> {
         Op::Gt => (a > b) as i64,
         Op::Le => (a <= b) as i64,
         Op::Ge => (a >= b) as i64,
+        _ => return big(op, a as u64, b as u64),
+    }))
+}
+
+/// Apart from the others, which are needed much more often.
+#[inline(never)]
+fn big(op: Op, a: u64, b: u64) -> Result<Value> {
+    Ok(Value::Int(match op {
+        Op::DivBig | Op::RemBig if b == 0 => return Err(Error::new("division by zero")),
+        Op::DivBig => (a / b) as i64,
+        Op::RemBig => (a % b) as i64,
+        Op::ShrBig => a.wrapping_shr(b as u32) as i64,
+        Op::LtBig => (a < b) as i64,
+        Op::GtBig => (a > b) as i64,
+        Op::LeBig => (a <= b) as i64,
+        Op::GeBig => (a >= b) as i64,
+        _ => return Err(Error::new("not possible with numbers")),
     }))
 }
 
@@ -479,11 +496,11 @@ impl Program {
                 if at & ALONE != 0 {
                     host.state().stack.resize(frame.base + lambda.slots as usize, Value::Null);
                 }
-                for (slot, value) in lambda.params.iter().zip(args.iter()) {
-                    host.state().stack[frame.base + *slot as usize] = *value;
+                for ((slot, ty), value) in lambda.params.iter().zip(args.iter()) {
+                    host.state().stack[frame.base + *slot as usize] = fit(*ty, *value);
                 }
                 let result = self.block(host, frame, &lambda.body)?;
-                for (slot, value) in lambda.params.iter().zip(args.iter_mut()) {
+                for ((slot, _), value) in lambda.params.iter().zip(args.iter_mut()) {
                     *value = host.state().stack[frame.base + *slot as usize];
                 }
                 Ok(if let Flow::Return(value) = result { value } else { Value::Null })
@@ -698,17 +715,18 @@ impl Program {
         let node = match self.types.kind(ty) {
             Kind::Record(class) => return self.make(host, class, place, owner),
             Kind::Text | Kind::Chars(_) => Node::Text(String::new()),
-            Kind::List(of) => Node::List { of, values: Vec::new() },
+            Kind::List(of) | Kind::Set(of) => Node::List { of, values: Vec::new() },
             Kind::Sized(of, length) => {
                 Node::List { of, values: vec![self.types.start(of); self.types.lengths[length as usize] as usize] }
             }
-            Kind::Map(of) => Node::Map(Box::new(Map::new(of))),
+            Kind::Map(of, order) => Node::Map(Box::new(Map::new(of, order))),
             _ => return Ok(self.types.start(ty)),
         };
         let open = matches!(self.types.kind(ty), Kind::Sized(_, length) if self.types.lengths[length as usize] == 0);
+        let sorted = matches!(self.types.kind(ty), Kind::Set(_));
         let made = host.state().store.add(place, owner, node);
-        if open {
-            host.state().store.set_open(made);
+        if open || sorted {
+            host.state().store.set_kind(made, open, sorted);
         }
         Ok(Value::Obj(made))
     }
@@ -861,7 +879,7 @@ impl Program {
                 }
             }
             (Node::Map(to), Node::Map(from)) => {
-                let mut map = Map::new(to.of);
+                let mut map = Map::like(&to);
                 map.texts = from.texts;
                 for (key, value) in from.entries {
                     let value = self.stored(host, target, to.of, Value::Null, value)?;
@@ -1305,10 +1323,10 @@ impl Program {
         let start = self.types.start(of);
         let text = if key == index.int().unwrap_or(!key) { None } else { self.string(host, index).ok() };
         if let Some(map) = host.state().store.own_map(obj) {
-            map.insert(key, value);
             if let Some(text) = text {
                 map.texts.insert(key, text.into());
             }
+            map.insert(key, value);
             return Ok(value);
         }
         match host.state().store.node_mut(obj) {
@@ -1320,10 +1338,10 @@ impl Program {
                 values[at] = value;
             }
             Some(Node::Map(map)) => {
-                map.insert(key, value);
                 if let Some(text) = text {
                     map.texts.insert(key, text.into());
                 }
+                map.insert(key, value);
             }
             _ => return Err(Error::new("a table cannot be changed")),
         }
@@ -1440,7 +1458,7 @@ impl Program {
     fn compute<H: Host>(&self, host: &mut H, frame: Frame, expr: &Expr) -> Result<Value> {
         Ok(match expr {
             Expr::Int(value) => Value::Int(*value),
-            Expr::Float(value) => Value::Float(*value),
+            Expr::Float(value) | Expr::Single(value) => Value::Float(*value),
             Expr::Str(text) => Value::Str(*text),
             Expr::Null => Value::Null,
             Expr::Local(slot) => local(host.state(), frame, *slot)?,
@@ -1561,12 +1579,12 @@ impl Program {
                 state.lambdas.push((*lambda, frame));
                 Value::Lambda(state.lambdas.len() as u32 - 1)
             }
-            Expr::Step { by, before, place } => {
+            Expr::Step { by, before, ty, place } => {
                 let old = self.evaluate(host, frame, place)?;
                 let new = match old {
                     Value::Iter(obj, at) => self.moved(host, obj, at, *by)?,
                     Value::Obj(obj) => self.moved(host, obj, 0, *by)?,
-                    _ => binary(Op::Add, old, Value::Int(*by))?,
+                    _ => fit(*ty, binary(Op::Add, old, Value::Int(*by))?),
                 };
                 let new = self.assign(host, frame, place, new)?;
                 if *before { new } else { old }
@@ -1774,6 +1792,8 @@ impl Program {
             Op::Ne => (a != b).into(),
             Op::Lt => (a < b).into(),
             Op::Gt => (a > b).into(),
+            Op::Le => (a <= b).into(),
+            Op::Ge => (a >= b).into(),
             _ => return Err(Error::new("not possible with texts")),
         })
     }

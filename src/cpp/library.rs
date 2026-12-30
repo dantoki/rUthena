@@ -5,7 +5,7 @@ use crate::ast::{Op, Ty};
 use crate::bytes::{bytes_of, cut, length};
 use crate::names::Sym;
 use crate::program::{Method, Program, fit};
-use crate::scan::{Scanned, scan};
+use crate::scan::{Scanned, is_space, scan};
 use crate::store::{ANY, Kind, Node, Obj, Place};
 use crate::vm::{END, Value, binary, number};
 use crate::{Error, Host, Result};
@@ -75,10 +75,14 @@ names!(Function {
     FindIf: "find_if",
     AnyOf: "any_of",
     AllOf: "all_of",
+    RemoveIf: "remove_if" | "stable_partition",
+    RemoveValue: "remove",
+    EraseIf: "erase_if",
+    ListFrom: "list from",
     NoneOf: "none_of",
     CountIf: "count_if",
     StdFind: "find",
-    Sort: "sort",
+    Sort: "sort" | "stable_sort",
     SortList: "qsort",
     Fill: "fill",
     FillAll: "fill_n",
@@ -139,14 +143,37 @@ names!(Named {
     Fill: "fill",
 });
 
-/// A negative number as the original shows it without a sign.
-fn unsigned(value: i64) -> u64 {
-    if value < 0 && value >= i32::MIN.into() { u64::from(value as u32) } else { value as u64 }
+/// Sorts by a comparison that can fail and may contradict itself. What is the
+/// same stays in order, as with `qsort` of Linux.
+fn merge_sort(values: &mut Vec<Value>, less: &mut dyn FnMut(Value, Value) -> Result<bool>) -> Result<()> {
+    if values.len() < 2 {
+        return Ok(());
+    }
+    let mut right = values.split_off(values.len() / 2);
+    merge_sort(values, less)?;
+    merge_sort(&mut right, less)?;
+    // Often it is sorted already.
+    if !less(right[0], values[values.len() - 1])? {
+        values.append(&mut right);
+        return Ok(());
+    }
+    let mut out = Vec::with_capacity(values.len() + right.len());
+    let (mut a, mut b) = (0, 0);
+    while a < values.len() && b < right.len() {
+        let second = less(right[b], values[a])?;
+        out.push(if second { right[b] } else { values[a] });
+        (a, b) = (a + usize::from(!second), b + usize::from(second));
+    }
+    out.extend_from_slice(&values[a..]);
+    out.extend_from_slice(&right[b..]);
+    *values = out;
+    Ok(())
 }
 
-/// The number a text begins with, and where it ends, like `strtol`.
-fn whole(text: &str, base: u32) -> (i64, usize) {
-    let trimmed = text.trim_start();
+/// The number a text begins with, and where it ends, like `strtol`, or
+/// `strtoul` for one without a sign. A `long` has 64 bits, as on Linux.
+fn whole(text: &str, base: u32, unsigned: bool) -> (i64, usize) {
+    let trimmed = text.trim_start_matches(is_space);
     let (minus, digits) = match trimmed.strip_prefix(['-', '+']) {
         Some(digits) => (trimmed.starts_with('-'), digits),
         None => (false, trimmed),
@@ -163,8 +190,17 @@ fn whole(text: &str, base: u32) -> (i64, usize) {
     if count == 0 {
         return (0, 0);
     }
-    let value = i64::from_str_radix(&digits[..count], base).unwrap_or(i64::MAX);
-    (if minus { -value } else { value }, text.len() - digits.len() + count)
+    let end = text.len() - digits.len() + count;
+    let value = u64::from_str_radix(&digits[..count], base);
+    // One that is too large becomes the largest there is.
+    let value = match (value, unsigned, minus) {
+        (Err(_), true, _) => -1,
+        (Ok(value), true, false) => value as i64,
+        (Ok(value), true, true) => (value as i64).wrapping_neg(),
+        (value, false, false) => value.ok().and_then(|v| v.try_into().ok()).unwrap_or(i64::MAX),
+        (value, false, true) => value.ok().and_then(|v| 0i64.checked_sub_unsigned(v)).unwrap_or(i64::MIN),
+    };
+    (value, end)
 }
 
 fn two(args: &[Value]) -> Result<(Value, Value)> {
@@ -351,8 +387,9 @@ impl Program {
                     a = a.chars().take(count).collect();
                     b = b.chars().take(count).collect();
                 }
+                // Letters of other alphabets are bytes that stay as they are.
                 if name != "strcmp" && name != "strncmp" {
-                    (a, b) = (a.to_lowercase(), b.to_lowercase());
+                    (a, b) = (a.to_ascii_lowercase(), b.to_ascii_lowercase());
                 }
                 Value::Int(a.cmp(&b) as i64)
             }
@@ -406,21 +443,32 @@ impl Program {
             }
             Function::Print | Function::PrintSized => {
                 let skip = 1 + (function == Function::PrintSized) as usize;
-                let text = self.format(host, args.get(skip..).unwrap_or(&[]))?;
-                let count = length(&text) as i64;
+                let mut text = self.format(host, args.get(skip..).unwrap_or(&[]))?;
+                let mut count = length(&text) as i64;
+                if function == Function::PrintSized {
+                    let room = args[1].int()?.max(0);
+                    if count >= room {
+                        cut(&mut text, room.max(1) as usize - 1);
+                        // The one of rAthena says that it did not fit.
+                        if self.text(name) == "safesnprintf" {
+                            count = -1;
+                        }
+                    }
+                }
                 self.write_text(host, one(args)?, text)?;
                 Value::Int(count)
             }
             Function::Atoi => {
                 let text = self.string(host, one(args)?)?;
-                let text = text.trim_start();
-                let end = text.char_indices().find(|(i, c)| !(c.is_ascii_digit() || *i == 0 && matches!(c, '-' | '+')));
-                Value::Int(text[..end.map_or(text.len(), |e| e.0)].parse().unwrap_or(0))
+                let kind = self.text(name);
+                let value = whole(&text, 10, kind == "stoul").0;
+                Value::Int(if let "atoi" | "stoi" = kind { i64::from(value as i32) } else { value })
             }
             Function::Strtol => {
                 let text = self.string(host, one(args)?)?;
                 let base = args.get(2).map_or(Ok(10), |v| v.int())?;
-                let (value, end) = whole(&text, base as u32);
+                let unsigned = matches!(self.text(name), "strtoul" | "strtoull");
+                let (value, end) = whole(&text, base as u32, unsigned);
                 if let Some(place @ (Value::Local(_) | Value::Field(..))) = args.get(1).copied() {
                     let rest = self.new_text(host, text[end..].to_owned());
                     self.save(host, place, rest)?;
@@ -530,6 +578,56 @@ impl Program {
                     _ => Value::Int(count.into()),
                 }
             }
+            // Moves what stays to the front and tells where that ends.
+            Function::RemoveIf | Function::RemoveValue => {
+                let (Value::Iter(list, start), Some(test)) = (one(args)?, args.get(2).copied()) else {
+                    return Err(Error::new("needs a range and a test"));
+                };
+                let end = if let Some(Value::Iter(_, end)) = args.get(1) { *end } else { END };
+                let stay = self.divide(host, list, start, end, test, function == Function::RemoveIf)?;
+                Value::Iter(list, if stay >= self.count(host, list)? { END } else { stay })
+            }
+            Function::EraseIf => {
+                let (list, test) = two(args)?;
+                let list = list.obj()?;
+                let (before, mut stay) = (self.count(host, list)?, 0);
+                if let Some(Node::Map(_)) = host.state().store.node(list) {
+                    while stay < self.count(host, list)? {
+                        if self.call_value(host, test, &mut [Value::Iter(list, stay)])?.truth() {
+                            self.remove_at(host, list, stay)?;
+                        } else {
+                            stay += 1;
+                        }
+                    }
+                } else {
+                    stay = self.divide(host, list, 0, END, test, true)?;
+                    for at in (stay..before).rev() {
+                        self.remove_at(host, list, at)?;
+                    }
+                }
+                Value::Int(i64::from(before - stay))
+            }
+            // `std::vector<int32> list(…)`
+            Function::ListFrom => {
+                let values = match *args {
+                    // A copy, which is made when it is stored.
+                    [list @ Value::Obj(_)] => return Ok(list),
+                    [Value::Iter(list, start), Value::Iter(_, end)] => {
+                        if let Some(Node::Map(_)) = host.state().store.node(list) {
+                            return Ok(Value::Obj(list));
+                        }
+                        let count = self.count(host, list)?;
+                        let range = start.min(count)..end.min(count);
+                        range.map(|at| self.element(host, list, at)).collect::<Result<_>>()?
+                    }
+                    [count, ref value @ ..] => {
+                        let value = value.first().copied().unwrap_or(Value::Null);
+                        vec![value; count.int()?.clamp(0, 1 << 17) as usize]
+                    }
+                    [] => Vec::new(),
+                };
+                Value::Obj(host.state().store.add(Place::Temp, 0, Node::List { of: ANY, values }))
+            }
             Function::Sort => {
                 let Value::Iter(list, from) = one(args)? else { return Err(Error::new("needs a range")) };
                 // `rbegin` to `rend`
@@ -539,22 +637,14 @@ impl Program {
                 for at in 0..count {
                     values.push(self.element(host, list, at)?);
                 }
-                // Few entries, and the comparison is a rule that can fail.
-                for end in 1..values.len() {
-                    let mut at = end;
-                    while at > 0 {
-                        let (a, b) = (values[at], values[at - 1]);
-                        let less = match args.get(2).copied() {
-                            Some(test) => self.call_value(host, test, &mut [a, b])?,
-                            None => binary(Op::Lt, a, b)?,
-                        };
-                        if !less.truth() {
-                            break;
-                        }
-                        values.swap(at, at - 1);
-                        at -= 1;
-                    }
-                }
+                let test = args.get(2).copied();
+                merge_sort(&mut values, &mut |a, b| {
+                    Ok(match test {
+                        Some(test) => self.call_value(host, test, &mut [a, b])?.truth(),
+                        None if self.is_text(host, a) => self.string(host, a)? < self.string(host, b)?,
+                        None => binary(Op::Lt, a, b)?.truth(),
+                    })
+                })?;
                 if backwards {
                     values.reverse();
                 }
@@ -578,19 +668,13 @@ impl Program {
                 for at in start..start + count {
                     values.push(self.element(host, list, at as u32)?);
                 }
-                for end in 1..values.len() {
-                    let mut at = end;
-                    while at > 0 {
-                        let pair = Node::List { of, values: vec![values[at], values[at - 1]] };
-                        let pair = host.state().store.add(Place::Temp, 0, pair);
-                        let order = self.call_value(host, test, &mut [Value::Iter(pair, 0), Value::Iter(pair, 1)])?;
-                        if order.int()? >= 0 {
-                            break;
-                        }
-                        values.swap(at, at - 1);
-                        at -= 1;
-                    }
-                }
+                merge_sort(&mut values, &mut |a, b| {
+                    let pair = Node::List { of, values: vec![a, b] };
+                    let pair = host.state().store.add(Place::Temp, 0, pair);
+                    let order = self.call_value(host, test, &mut [Value::Iter(pair, 0), Value::Iter(pair, 1)])?;
+                    // It returns an `int`.
+                    Ok((order.int()? as i32) < 0)
+                })?;
                 if let Some(Node::List { values: old, .. }) = host.state().store.node_mut(list) {
                     values.into_iter().enumerate().for_each(|(i, v)| old[start + i] = v);
                 }
@@ -684,6 +768,34 @@ impl Program {
         Ok(())
     }
 
+    /// Puts the entries for which `test` does not hold before the others.
+    /// Returns where the others start.
+    fn divide<H: Host>(&self, host: &mut H, list: Obj, start: u32, end: u32, test: Value, call: bool) -> Result<u32> {
+        let end = end.min(self.count(host, list)?);
+        let start = start.min(end);
+        let (mut stay, mut go) = (Vec::new(), Vec::new());
+        for at in start..end {
+            let value = self.element(host, list, at)?;
+            let goes = if call {
+                self.call_value(host, test, &mut [value])?.truth()
+            } else if self.is_text(host, value) {
+                self.string(host, value)? == self.string(host, test)?
+            } else {
+                value == test
+            };
+            if goes { go.push(value) } else { stay.push(value) }
+        }
+        let middle = start + stay.len() as u32;
+        if !go.is_empty()
+            && let Some(Node::List { values, .. }) = host.state().store.node_mut(list)
+        {
+            for (place, value) in values[start as usize..].iter_mut().zip(stay.into_iter().chain(go)) {
+                *place = value;
+            }
+        }
+        Ok(middle)
+    }
+
     fn fill_leaves<H: Host>(&self, host: &mut H, list: Value, value: Value) -> Result<()> {
         let obj = list.obj()?;
         for at in 0..self.count(host, obj)? {
@@ -732,6 +844,8 @@ impl Program {
                 continue;
             }
             let (mut zeros, mut left, mut plus, mut width, mut most) = (false, false, false, 0, None);
+            // How many bits of a number count.
+            let mut bits = 32;
             loop {
                 match chars.next() {
                     Some('0') if width == 0 && most.is_none() => zeros = true,
@@ -746,17 +860,21 @@ impl Program {
                     }
                     Some('-') => left = true,
                     Some('+') => plus = true,
-                    Some('l' | 'h' | 'z' | ' ') => {}
+                    Some('l' | 'z' | 'j' | 't') => bits = 64,
+                    Some('h') => bits /= 2,
+                    Some(' ' | '#') => {}
                     Some('%') => {
                         out.push('%');
                         break;
                     }
                     Some(kind) => {
                         let value = rest.next().copied().unwrap_or(Value::Null);
+                        let whole = |signed| fit(Ty::Int(bits, signed), value).int();
                         let text = match (kind, value) {
-                            ('x', value) => format!("{:x}", unsigned(value.int()?)),
-                            ('X', value) => format!("{:X}", unsigned(value.int()?)),
-                            ('u', value) => unsigned(value.int()?).to_string(),
+                            ('x', _) => format!("{:x}", whole(false)? as u64),
+                            ('X', _) => format!("{:X}", whole(false)? as u64),
+                            ('o', _) => format!("{:o}", whole(false)? as u64),
+                            ('u', _) => (whole(false)? as u64).to_string(),
                             ('c', value) => (value.int()? as u8 as char).to_string(),
                             ('f', value) => match most {
                                 Some(most) => format!("{:.*}", most, number(value)?),
@@ -766,8 +884,8 @@ impl Program {
                                 let text = self.string(host, value)?;
                                 most.map_or(text.clone(), |most| text.chars().take(most).collect())
                             }
-                            (_, value) => {
-                                let value = value.int()?;
+                            _ => {
+                                let value = whole(true)?;
                                 if plus && value >= 0 { format!("+{value}") } else { value.to_string() }
                             }
                         };
@@ -1212,6 +1330,32 @@ impl Program {
         }
     }
 
+    /// Moves the last entry of a `std::set` where it belongs.
+    fn sort_last<H: Host>(&self, host: &mut H, set: Obj) -> Result<()> {
+        if !host.state().store.slot(set).is_some_and(|s| s.sorted) {
+            return Ok(());
+        }
+        let Some((last, others)) = host.state().list(set).and_then(|l| l.split_last()) else { return Ok(()) };
+        let (last, others) = (*last, others.to_vec());
+        let texts = self.is_text(host, last);
+        let mut at = others.len();
+        while at > 0 {
+            let other = others[at - 1];
+            let less = match texts {
+                true => self.string(host, last)? < self.string(host, other)?,
+                false => binary(Op::Lt, last, other)?.truth(),
+            };
+            if !less {
+                break;
+            }
+            at -= 1;
+        }
+        if let Some(Node::List { values, .. }) = host.state().store.node_mut(set) {
+            values[at..].rotate_right(1);
+        }
+        Ok(())
+    }
+
     fn list_method<H: Host>(
         &self,
         host: &mut H,
@@ -1359,6 +1503,7 @@ impl Program {
                     [value] if self.position(host, obj, value)? == END => {
                         let end = self.count(host, obj)?;
                         self.put(host, obj, Value::Int(end.into()), value)?;
+                        self.sort_last(host, obj)?;
                     }
                     _ => {}
                 }

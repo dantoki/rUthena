@@ -48,7 +48,8 @@ fn width(ty: Ty) -> u32 {
     match ty {
         Ty::Bool => 1,
         Ty::Int(bits, _) => u32::from(bits / 8),
-        Ty::Float | Ty::Any => 4,
+        Ty::Single | Ty::Any => 4,
+        Ty::Float => 8,
     }
 }
 
@@ -61,7 +62,7 @@ impl Program {
             Kind::Text => 32,
             Kind::Chars(length) => self.types.lengths[length as usize],
             Kind::Sized(of, length) => self.size(of) * self.types.lengths[length as usize],
-            Kind::List(_) | Kind::Map(_) => POINTER,
+            Kind::List(_) | Kind::Set(_) | Kind::Map(..) => POINTER,
             Kind::Record(class) => match self.types.layout(class) {
                 Some(layout) => self.size_of_fields(layout),
                 None => POINTER,
@@ -163,8 +164,10 @@ impl Program {
         let start = out.len();
         let Value::Obj(obj) = value else {
             let size = self.size(ty) as usize;
-            if let (Kind::Num(Ty::Float), Value::Float(value)) = (self.types.kind(ty), value) {
+            if let (Kind::Num(Ty::Single), Value::Float(value)) = (self.types.kind(ty), value) {
                 out.extend_from_slice(&(value as f32).to_le_bytes());
+            } else if let (Kind::Num(Ty::Float), Value::Float(value)) = (self.types.kind(ty), value) {
+                out.extend_from_slice(&value.to_le_bytes());
             } else if let Kind::Chars(_) | Kind::Text = self.types.kind(ty) {
                 out.extend(bytes_of(&self.string(host, value)?));
             } else if !matches!(value, Value::Null) {
@@ -287,6 +290,8 @@ impl Program {
     fn read_value<H: Host>(&self, host: &mut H, ty: TypeId, bytes: &mut &[u8]) -> Result<Value> {
         let size = self.size(ty) as usize;
         Ok(match self.types.kind(ty) {
+            Kind::Num(Ty::Single) => Value::Float(f32::from_bits(take_number(bytes, Ty::Single) as u32).into()),
+            Kind::Num(Ty::Float) => Value::Float(f64::from_bits(take_number(bytes, Ty::Float) as u64)),
             Kind::Num(number) => Value::Int(take_number(bytes, number)),
             Kind::Chars(_) | Kind::Text => {
                 let part = take(bytes, if size == 0 { bytes.len() } else { size });

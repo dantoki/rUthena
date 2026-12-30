@@ -829,6 +829,7 @@ impl<'a> Walk<'a> {
             }
             Expr::Int(_)
             | Expr::Float(_)
+            | Expr::Single(_)
             | Expr::Str(_)
             | Expr::Null
             | Expr::This
@@ -845,15 +846,33 @@ impl Parser<'_> {
     }
 }
 
+/// A fraction as a whole number. C++ leaves open what becomes of one that does
+/// not fit; processors that rAthena runs on make the lowest number of it.
+#[inline(never)]
+fn truncated(value: f64, bits: u8, signed: bool) -> i64 {
+    // Those without a sign go through a larger type first.
+    if bits < 32 || (bits == 32 && signed) {
+        let fits = value > f64::from(i32::MIN) - 1.0 && value < f64::from(i32::MAX) + 1.0;
+        return if fits { value as i64 } else { i32::MIN.into() };
+    }
+    if bits == 64 && !signed && value >= i64::MAX as f64 {
+        return value as u64 as i64;
+    }
+    if value >= i64::MIN as f64 && value < i64::MAX as f64 { value as i64 } else { i64::MIN }
+}
+
 /// Fits a number into the type of a variable.
 pub(crate) fn fit(ty: Ty, value: Value) -> Value {
     match (ty, value) {
         (Ty::Any, value) => value,
         (Ty::Bool, value) => Value::Int(value.truth() as i64),
         (Ty::Float, Value::Int(value)) => Value::Float(value as f64),
+        (Ty::Single, Value::Int(value)) => Value::Float((value as f32).into()),
+        (Ty::Single, Value::Float(value)) => Value::Float((value as f32).into()),
+        (Ty::Float | Ty::Single, Value::Null) => Value::Float(0.0),
         (Ty::Int(bits, signed), Value::Int(_) | Value::Float(_) | Value::Null) => {
             let value = match value {
-                Value::Float(value) => value as i64,
+                Value::Float(value) => truncated(value, bits, signed),
                 Value::Int(value) => value,
                 _ => 0,
             };

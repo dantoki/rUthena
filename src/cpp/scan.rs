@@ -77,9 +77,9 @@ fn whole(text: &[char], c: &Conversion) -> Option<(i64, usize)> {
     if radix == 16 && prefix(at) && text.get(at + 2).is_some_and(|d| d.is_ascii_hexdigit()) {
         at += 2;
     }
-    let (start, mut value) = (at, 0i64);
+    let (start, mut value) = (at, 0i128);
     while let Some(digit) = text.get(at).filter(|_| at < c.width).and_then(|d| d.to_digit(radix)) {
-        value = value.saturating_mul(radix.into()).saturating_add(digit.into());
+        value = (value * i128::from(radix) + i128::from(digit)).min(u64::MAX.into());
         at += 1;
     }
     if at == start {
@@ -87,6 +87,8 @@ fn whole(text: &[char], c: &Conversion) -> Option<(i64, usize)> {
     }
     let value = if negative { -value } else { value };
     let unsigned = matches!(c.kind, 'u' | 'x' | 'X' | 'o');
+    // What does not fit in 64 bits becomes the nearest that does.
+    let value = if unsigned { value as i64 } else { value.clamp(i64::MIN.into(), i64::MAX.into()) as i64 };
     Some((
         match (&*c.size, unsigned) {
             ("h", false) => i64::from(value as i16),
@@ -108,6 +110,11 @@ fn fraction(text: &[char], width: usize) -> Option<(f64, usize)> {
     (1..=end).rev().find_map(|end| Some((text[..end].iter().collect::<String>().parse().ok()?, end)))
 }
 
+/// What C counts as space, which is less than Unicode does.
+pub(crate) fn is_space(c: char) -> bool {
+    matches!(c, ' ' | '\t'..='\r')
+}
+
 /// The values of all conversions, one entry each, or `None` for the count if
 /// the text ended before the first.
 pub(crate) fn scan(text: &str, format: &str) -> (Option<usize>, Vec<Scanned>) {
@@ -115,15 +122,16 @@ pub(crate) fn scan(text: &str, format: &str) -> (Option<usize>, Vec<Scanned>) {
     let (mut at, mut f) = (0, 0);
     let mut found = Vec::new();
     let skip = |at: &mut usize| {
-        while text.get(*at).is_some_and(|c| c.is_ascii_whitespace()) {
+        while text.get(*at).is_some_and(|c| is_space(*c)) {
             *at += 1;
         }
     };
     let mut ended = false;
+    let mut count = 0;
     while f < format.len() {
         let c = format[f];
         f += 1;
-        if c.is_ascii_whitespace() {
+        if is_space(c) {
             skip(&mut at);
             continue;
         }
@@ -144,8 +152,11 @@ pub(crate) fn scan(text: &str, format: &str) -> (Option<usize>, Vec<Scanned>) {
             skip(&mut at);
         }
         let rest = &text[at.min(text.len())..];
+        // Tells how far it came and counts for nothing.
         if c.kind == 'n' {
-            found.push(Scanned::Int(at as i64));
+            if !c.skipped {
+                found.push(Scanned::Int(at as i64));
+            }
             continue;
         }
         if rest.is_empty() {
@@ -160,7 +171,7 @@ pub(crate) fn scan(text: &str, format: &str) -> (Option<usize>, Vec<Scanned>) {
             (Some((letters, ends)), _) => {
                 take(&|l| letters.iter().any(|(low, high)| (*low..=*high).contains(&l)) != *ends)
             }
-            (_, 's') => take(&|l| !l.is_ascii_whitespace()),
+            (_, 's') => take(&|l| !is_space(l)),
             (_, 'c') => Some((Scanned::Int(rest[0] as i64), 1)),
             (_, 'f' | 'g' | 'e') => fraction(rest, c.width).map(|(v, n)| (Scanned::Float(v), n)),
             _ => whole(rest, &c).map(|(v, n)| (Scanned::Int(v), n)),
@@ -168,11 +179,11 @@ pub(crate) fn scan(text: &str, format: &str) -> (Option<usize>, Vec<Scanned>) {
         let Some((value, length)) = value else { break };
         at += length;
         if !c.skipped {
+            count += 1;
             found.push(value);
         }
     }
-    let count = if found.is_empty() && ended { None } else { Some(found.len()) };
-    (count, found)
+    (if count == 0 && ended { None } else { Some(count) }, found)
 }
 
 #[cfg(test)]
@@ -208,5 +219,16 @@ mod tests {
         assert_eq!(read("a_b1/c!", "%1023[A-Za-z0-9/_]"), "1 'a_b1/c'");
         assert_eq!(read("5 6", "%*d %d"), "1 6");
         assert_eq!(read("x", "%d"), "0");
+        assert_eq!(read("5000", "%11d%n"), "1 5000 4");
+        assert_eq!(read("duplicate(x)", "duplicate%n"), "0 9");
+        assert_eq!(read("dup", "duplicate%n"), "-1");
+        assert_eq!(read("5", "%*d %d"), "-1");
+        assert_eq!(read("ffffffffffffffff", "%16lx"), "1 -1");
+        assert_eq!(read("99999999999999999999", "%d"), "1 -1");
+        assert_eq!(read("-99999999999999999999", "%lld"), "1 -9223372036854775808");
+        assert_eq!(read(",501:-1,502:7", ",%u:%11d"), "2 501 -1");
+        assert_eq!(read("5,6,Poring", "%*[^,],%6hd,%6hd"), "1 6");
+        assert_eq!(read("a: b c\r\n", "%63[^:]: %1023[^\r\n]"), "2 'a' 'b c'");
+        assert_eq!(read("1,2", "%6hd,%6hd,%15[^,],%6hd"), "2 1 2");
     }
 }

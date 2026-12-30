@@ -6,9 +6,10 @@ use std::sync::OnceLock;
 
 use crate::Error;
 use crate::ast::{Expr, Function, Lambda, Op, Param, Stmt, Switch, Ty};
+use crate::convert::{Known, promoted, to};
 use crate::lex::{Tok, Token};
 use crate::names::{Names, Sym};
-use crate::store::{ANY, Kind, Plain, TypeId, Types};
+use crate::store::{ANY, Kind, Order, Plain, TypeId, Types};
 
 pub struct Global {
     pub name: Sym,
@@ -34,6 +35,13 @@ pub struct Parsed {
     /// Lengths of lists, which use constants.
     pub lengths: Vec<Expr>,
     pub lambdas: Vec<Lambda>,
+    /// The types of fields, of what functions return, and of variables and
+    /// constants outside of functions. Pointers are left out of `types`.
+    pub known_fields: HashMap<(Sym, Sym), Known, Plain>,
+    pub known_results: HashMap<(Option<Sym>, Sym), Known>,
+    pub known_names: HashMap<Sym, Known, Plain>,
+    /// How enums with a type of their own count.
+    enum_numbers: HashMap<Sym, Ty, Plain>,
 }
 
 impl Default for Parsed {
@@ -50,6 +58,10 @@ impl Default for Parsed {
             aliases: HashMap::new(),
             lengths: Vec::new(),
             lambdas: Vec::new(),
+            known_fields: HashMap::default(),
+            known_results: HashMap::default(),
+            known_names: HashMap::default(),
+            enum_numbers: HashMap::default(),
         }
     }
 }
@@ -61,9 +73,15 @@ struct Type {
     pointer: bool,
     reference: bool,
     list: bool,
+    /// What only the type itself says: that of an enum or shared pointer.
+    known: Known,
 }
 
 impl Type {
+    fn of(kind: TypeId) -> Self {
+        Self { kind, pointer: false, reference: false, list: false, known: Known::Nothing }
+    }
+
     /// How a variable of this type is held.
     fn held(&self) -> TypeId {
         if self.pointer { ANY } else { self.kind }
@@ -85,8 +103,8 @@ pub struct Parser<'a> {
     tokens: &'a [Token],
     at: usize,
     file: u32,
-    names: &'a mut Names,
-    out: &'a mut Parsed,
+    pub(crate) names: &'a mut Names,
+    pub(crate) out: &'a mut Parsed,
     scopes: Vec<HashMap<Sym, Var>>,
     slots: u16,
     /// Half of a `>>` that closes two templates was used.
@@ -95,6 +113,10 @@ pub struct Parser<'a> {
     nesting: u32,
     /// The types of the variables of the current function.
     held: HashMap<u16, TypeId>,
+    /// The same for all, and what is known of pointers.
+    pub(crate) known: HashMap<u16, Known>,
+    /// The class whose method this is.
+    pub(crate) within: Option<Sym>,
     /// The variables that point into a text.
     chars: HashSet<u16>,
     /// Where the arguments behind `...` are.
@@ -114,6 +136,8 @@ impl<'a> Parser<'a> {
             half: false,
             nesting: 0,
             held: HashMap::new(),
+            known: HashMap::new(),
+            within: None,
             chars: HashSet::new(),
             rest: 0,
         }
@@ -311,11 +335,16 @@ impl<'a> Parser<'a> {
         self.at += 1;
         let _ = self.eat_word("class") || self.eat_word("struct");
         let name = self.name().ok();
-        if self.eat(":") {
-            let _ = self.type_name();
+        let mut number = Ty::Int(32, true);
+        if self.eat(":")
+            && let Ok(ty) = self.type_name()
+            && let Kind::Num(ty) = self.out.types.kind(ty.kind)
+        {
+            number = promoted(ty);
         }
         if let Some(name) = name {
             self.out.enum_types.insert(name);
+            self.out.enum_numbers.insert(name, number);
         }
         if self.eat(";") {
             return true;
@@ -330,6 +359,7 @@ impl<'a> Parser<'a> {
                 continue;
             };
             let value = if self.eat("=") { self.ternary().ok() } else { None };
+            self.out.known_names.insert(entry, Known::Num(number));
             entries.push((entry, value));
             while self.peek().is_some() && !self.is("}") && !self.eat(",") {
                 self.at += 1;
@@ -409,8 +439,7 @@ impl<'a> Parser<'a> {
                         self.class_body(own, None);
                         if own != name {
                             let kind = self.out.types.add(Kind::Record(own));
-                            let ty = Type { kind, pointer: false, reference: false, list: false };
-                            self.out.aliases.insert(name, ty.held());
+                            self.out.aliases.insert(name, kind);
                         }
                     }
                     self.at = end;
@@ -458,12 +487,15 @@ impl<'a> Parser<'a> {
             // The fields of a struct without any name belong to the outer one.
             if let (false, Some(outer)) = (named, outer) {
                 let fields = std::mem::take(&mut self.out.fields[own].1);
-                fields.into_iter().for_each(|f| self.add_field(outer, f.0, f.1));
+                for (field, ty) in fields {
+                    let known = self.out.known_fields.get(&(name, field)).copied().unwrap_or_default();
+                    self.add_field(outer, field, ty, known);
+                }
             }
             return true;
         }
         let kind = self.out.types.add(Kind::Record(name));
-        let ty = Type { kind, pointer: false, reference: false, list: false };
+        let ty = Type::of(kind);
         if self.variables(&ty, outer).is_err() {
             self.skip_declaration();
         }
@@ -473,7 +505,9 @@ impl<'a> Parser<'a> {
     /// Everything between the brackets. Returns where its fields are.
     fn class_body(&mut self, name: Sym, base: Option<Sym>) -> usize {
         // It can stand inside a function.
-        let around = (std::mem::take(&mut self.scopes), self.slots);
+        let around = (std::mem::take(&mut self.scopes), self.slots, self.within.take());
+        let variables =
+            (std::mem::take(&mut self.held), std::mem::take(&mut self.known), std::mem::take(&mut self.chars));
         self.out.classes.insert(name, base);
         self.out.fields.push((name, Vec::new()));
         let own = self.out.fields.len() - 1;
@@ -514,11 +548,13 @@ impl<'a> Parser<'a> {
             }
             self.member(Some(name), true);
         }
-        (self.scopes, self.slots) = around;
+        (self.scopes, self.slots, self.within) = around;
+        (self.held, self.known, self.chars) = variables;
         own
     }
 
-    fn add_field(&mut self, class: Sym, name: Sym, ty: TypeId) {
+    fn add_field(&mut self, class: Sym, name: Sym, ty: TypeId, known: Known) {
+        self.out.known_fields.entry((class, name)).or_insert(known);
         if let Some((_, fields)) = self.out.fields.iter_mut().rev().find(|f| f.0 == class)
             && fields.iter().all(|f| f.0 != name)
         {
@@ -542,9 +578,13 @@ impl<'a> Parser<'a> {
                 kind = self.out.types.add(Kind::Bits(bits as u8, signed));
             }
             let (kind, value) = self.initial(kind)?;
+            let known = self.known_variable(ty, kind, pointer);
             match class {
-                Some(class) => self.add_field(class, name, kind),
-                None => self.out.globals.push(Global { name, ty: kind, value }),
+                Some(class) => self.add_field(class, name, kind, known),
+                None => {
+                    self.out.known_names.insert(name, known);
+                    self.out.globals.push(Global { name, ty: kind, value });
+                }
             }
             if !self.eat(",") {
                 return self.need(";");
@@ -558,6 +598,8 @@ impl<'a> Parser<'a> {
         let start = self.at;
         self.scopes = vec![HashMap::new()];
         self.held.clear();
+        self.known.clear();
+        self.within = None;
         self.chars.clear();
         self.slots = 0;
         let functions = self.out.functions.len();
@@ -618,7 +660,7 @@ impl<'a> Parser<'a> {
             let destructor = self.names.add(&destructor);
             self.need("(")?;
             self.need(")")?;
-            let ty = Type { kind: ANY, pointer: false, reference: false, list: false };
+            let ty = Type::of(ANY);
             return self.function_body(destructor, Some(name), ty, line, Vec::new());
         }
         // `Outer::Inner::Inner(…)`
@@ -633,11 +675,7 @@ impl<'a> Parser<'a> {
             (Some(Tok::Name(a)), Some(Tok::P("(")), _) => class == Some(a),
             _ => false,
         };
-        let ty = if constructor {
-            Type { kind: ANY, pointer: false, reference: false, list: false }
-        } else {
-            self.parse_type()?
-        };
+        let ty = if constructor { Type::of(ANY) } else { self.parse_type()? };
         let first = self.at;
         // `void (*func)(int32, map_session_data*);`
         if let (Some(Tok::P("(")), Some(Tok::P("*")), Some(Tok::Name(name)), Some(Tok::P(")"))) =
@@ -646,7 +684,7 @@ impl<'a> Parser<'a> {
             self.at += 4;
             self.skip_pair();
             match class.filter(|_| inside && !shared) {
-                Some(class) => self.add_field(class, name, ANY),
+                Some(class) => self.add_field(class, name, ANY, Known::Nothing),
                 None => self.out.globals.push(Global { name, ty: ANY, value: None }),
             }
             return self.need(";");
@@ -704,6 +742,7 @@ impl<'a> Parser<'a> {
                 }
                 self.scopes[0].insert(n, Var::Slot(slot, own, number));
             }
+            let known = if function { Known::Nothing } else { self.known_of(&ty) };
             if function {
                 self.need(")")?;
                 self.skip_pair();
@@ -713,6 +752,8 @@ impl<'a> Parser<'a> {
                 self.skip_pair();
                 array = true;
             }
+            // `int32 list[]` is a pointer.
+            self.known.insert(slot, if array { self.known_type(ty.kind, true) } else { known });
             let default = if self.eat("=") { Some(self.assignment()?) } else { None };
             let inside = self.out.types.inside(ty.kind);
             let out = !inside && !array && (ty.pointer || ty.reference) || ty.pointer && ty.reference;
@@ -734,6 +775,12 @@ impl<'a> Parser<'a> {
     fn function_body(&mut self, name: Sym, class: Option<Sym>, ty: Type, line: u32, params: Vec<Param>) -> Result<()> {
         while matches!(self.word(), "const" | "override" | "noexcept" | "final") {
             self.at += 1;
+        }
+        self.within = class;
+        let result = self.known_of(&ty);
+        let seen = self.out.known_results.entry((class, name)).or_insert(result);
+        if *seen != result {
+            *seen = Known::Nothing;
         }
         let mut inits = Vec::new();
         if self.eat(":") {
@@ -787,7 +834,8 @@ impl<'a> Parser<'a> {
             "signed" => Ty::Int(32, true),
             "unsigned" | "uint32" | "uint32_t" | "t_itemid" => Ty::Int(32, false),
             "size_t" | "uint64" | "uint64_t" | "t_exp" | "uintptr_t" | "uintptr" => Ty::Int(64, false),
-            "float" | "double" => Ty::Float,
+            "double" => Ty::Float,
+            "float" => Ty::Single,
             "void" | "auto" | "FILE" => Ty::Any,
             _ => return None,
         })
@@ -795,7 +843,7 @@ impl<'a> Parser<'a> {
 
     /// The name of a type with its template arguments, without `*` and `&`.
     fn type_name(&mut self) -> Result<Type> {
-        let mut result = Type { kind: ANY, pointer: false, reference: false, list: false };
+        let mut result = Type::of(ANY);
         let mut enumeration = false;
         let mut keyword = false;
         loop {
@@ -824,6 +872,13 @@ impl<'a> Parser<'a> {
                 result.kind = self.out.types.add(Kind::Record(name));
                 return Ok(result);
             }
+        }
+        // `std::size_t`
+        if self.word() == "std"
+            && let Some(Tok::Name(name)) = self.ahead(2)
+            && Self::plain_type(self.names.text(name)).is_some()
+        {
+            self.at += 2;
         }
         let first = self.name()?;
         let word = self.names.text(first).to_owned();
@@ -863,6 +918,12 @@ impl<'a> Parser<'a> {
             if name == "function" && template {
                 self.skip_function_type();
             }
+            // `shared_ptr<item_data>` and the like.
+            if let ("shared_ptr" | "unique_ptr", true) = (name.as_str(), template) {
+                result.known = self.pointed();
+            } else if let Some(number) = self.out.enum_numbers.get(&last) {
+                result.known = Known::Num(*number);
+            }
             result.kind = match name.as_str() {
                 "vector" | "deque" | "list" | "set" | "initializer_list" | "array" | "bitset" | "map"
                 | "unordered_map"
@@ -891,6 +952,7 @@ impl<'a> Parser<'a> {
             while self.eat("::") {
                 self.name()?;
                 result.kind = ANY;
+                result.known = Known::Nothing;
             }
         }
         if let Some(ty) = plain
@@ -910,14 +972,22 @@ impl<'a> Parser<'a> {
             self.close_template()?;
             return Ok(self.out.types.add(Kind::Sized(of, length)));
         }
-        let mut of = self.parse_type()?.held();
-        let mut kind = Kind::List(of);
+        let first = self.parse_type()?;
+        let mut of = first.held();
+        let mut kind = if name == "set" { Kind::Set(of) } else { Kind::List(of) };
         if self.eat(",") {
             if name == "array" {
                 kind = Kind::Sized(of, self.length()?);
             } else {
+                let order = match self.out.types.kind(of) {
+                    _ if name != "map" => Order::None,
+                    Kind::Text => Order::Text,
+                    Kind::Num(Ty::Int(64, false)) => Order::Unsigned,
+                    _ if first.known == Known::Num(Ty::Int(64, false)) => Order::Unsigned,
+                    _ => Order::Number,
+                };
                 of = self.parse_type()?.held();
-                kind = Kind::Map(of);
+                kind = Kind::Map(of, order);
             }
         }
         self.close_template()?;
@@ -938,6 +1008,42 @@ impl<'a> Parser<'a> {
             return Ok(());
         }
         self.need(">")
+    }
+
+    /// What the pointer whose `<` is next points to, if that is a struct.
+    fn pointed(&self) -> Known {
+        let mut at = 1;
+        while matches!(self.ahead(at), Some(Tok::Name(n)) if matches!(self.names.text(n), "const" | "struct" | "class"))
+        {
+            at += 1;
+        }
+        match (self.ahead(at), self.ahead(at + 1)) {
+            (Some(Tok::Name(class)), Some(Tok::P(">" | ">>"))) if self.out.classes.contains_key(&class) => {
+                Known::Class(class, true)
+            }
+            _ => Known::Nothing,
+        }
+    }
+
+    fn known_of(&self, ty: &Type) -> Known {
+        self.known_variable(ty, ty.kind, ty.pointer)
+    }
+
+    /// The same for a variable, whose `[3]` made another `kind` of the type.
+    fn known_variable(&self, ty: &Type, kind: TypeId, pointer: bool) -> Known {
+        match ty.known {
+            Known::Nothing => self.known_type(if kind == ANY { ty.kind } else { kind }, pointer),
+            known if !pointer && kind == ty.kind => known,
+            _ => Known::Nothing,
+        }
+    }
+
+    /// Whether a variable is a struct or list itself, and its number.
+    pub(crate) fn held_number(&self, slot: u16) -> Option<(bool, Ty)> {
+        self.scopes.iter().flat_map(|s| s.values()).find_map(|v| match v {
+            Var::Slot(s, own, number) if *s == slot => Some((*own, *number)),
+            _ => None,
+        })
     }
 
     /// How a number of this type is stored; anything else stays as it is.
@@ -1069,7 +1175,15 @@ impl<'a> Parser<'a> {
         } else if self.is("{") {
             Some(self.primary()?)
         } else if self.eat("(") {
+            let line = self.line();
             let mut list = self.list_until(")")?;
+            // `std::vector<int32> list(5)`
+            if let Kind::List(_) | Kind::Map(..) = self.out.types.kind(ty)
+                && !list.is_empty()
+            {
+                let made = self.names.add("list from");
+                return Ok((ty, Some(Expr::Call(made, list, line))));
+            }
             Some(if list.len() == 1 { list.remove(0) } else { Expr::List(list) })
         } else {
             None
@@ -1084,6 +1198,7 @@ impl<'a> Parser<'a> {
             keeps |= self.word() == "static";
             self.at += 1;
         }
+        let automatic = self.word() == "auto";
         let ty = self.parse_type()?;
         // Only a type.
         if self.is(";") {
@@ -1092,21 +1207,29 @@ impl<'a> Parser<'a> {
         // A reference to a struct is the struct itself, not a copy, and one
         // to a number is a pointer that is never written as one.
         let mut held = if ty.reference { ANY } else { ty.held() };
+        let mut start_of_list = true;
         loop {
             let name = self.name()?;
             let start = self.at;
             let slot = self.slots;
             self.slots += 1;
+            let pointer = if start_of_list { ty.pointer } else { held == ANY };
             let (kind, value) = self.initial(held)?;
             let own = self.out.types.inside(kind);
+            let known = match &value {
+                Some(value) if automatic => self.known(value),
+                _ => self.known_variable(&ty, kind, pointer),
+            };
             if keeps {
                 self.at -= 1;
                 let global = self.hidden("static");
                 self.at += 1;
                 debug_assert!(start <= self.at);
+                self.out.known_names.insert(global, known);
                 self.out.globals.push(Global { name: global, ty: kind, value });
                 self.scopes.last_mut().expect("in a function").insert(name, Var::Static(global));
             } else {
+                self.known.insert(slot, known);
                 let number = self.number(kind);
                 if self.is_chars(&ty) || matches!(self.out.types.kind(kind), Kind::Chars(_)) {
                     self.chars.insert(slot);
@@ -1121,6 +1244,7 @@ impl<'a> Parser<'a> {
             if !self.eat(",") {
                 return Ok(slot);
             }
+            start_of_list = false;
             held = ty.kind;
             while self.eat("*") || self.eat("&") {
                 held = ANY;
@@ -1223,6 +1347,16 @@ impl<'a> Parser<'a> {
                         self.need(")")?;
                         let slot = self.slots;
                         self.slots += 1;
+                        let known = match (self.known_of(&ty), self.known(&over)) {
+                            (Known::Nothing, Known::Held(kind))
+                                if matches!(self.out.types.kind(kind), Kind::Map(..)) =>
+                            {
+                                Known::Nothing
+                            }
+                            (Known::Nothing, over) if parts.is_empty() => self.known_entry(over),
+                            (known, _) => known,
+                        };
+                        self.known.insert(slot, known);
                         let own = !ty.reference && !ty.pointer && self.out.types.inside(ty.kind);
                         let first = [self.names.add("first"), self.names.add("second")];
                         let scope = self.scopes.last_mut().expect("just added");
@@ -1240,12 +1374,12 @@ impl<'a> Parser<'a> {
                     self.at = back;
                     self.declaration(&mut start)?;
                 } else if !self.is(";") {
-                    start.push(Stmt::Expr(self.expression()?, line));
+                    start.push(Stmt::Expr(self.expression()?.dropped(), line));
                 }
                 self.need(";")?;
                 let test = if self.is(";") { None } else { Some(self.expression()?) };
                 self.need(";")?;
-                let step = if self.is(")") { None } else { Some(self.expression()?) };
+                let step = if self.is(")") { None } else { Some(self.expression()?.dropped()) };
                 self.need(")")?;
                 let body = self.single()?;
                 self.scopes.pop();
@@ -1313,7 +1447,7 @@ impl<'a> Parser<'a> {
                 self.need(";")?;
             }
             _ => {
-                let mut value = self.expression()?;
+                let mut value = self.expression()?.dropped();
                 self.need(";")?;
                 // `node >> number;` reads the value of a table entry.
                 if let Expr::Binary(Op::Shr, both) = value {
@@ -1363,7 +1497,7 @@ impl<'a> Parser<'a> {
             (Op::Add, Expr::Local(slot)) if self.chars.contains(slot) => {
                 Expr::Address(Box::new(Expr::Index(Box::new(both.0), Box::new(both.1))))
             }
-            _ => Expr::Binary(op, both),
+            _ => self.operation(op, both),
         }
     }
 
@@ -1387,10 +1521,7 @@ impl<'a> Parser<'a> {
         self.at += 1;
         let mut right = self.assignment()?;
         if let Expr::Local(slot) = left {
-            let held = self.scopes.iter().flat_map(|s| s.values()).find_map(|v| match v {
-                Var::Slot(s, own, number) if *s == slot => Some((*own, *number)),
-                _ => None,
-            });
+            let held = self.held_number(slot);
             let empty = matches!(&right, Expr::List(list) if list.is_empty());
             match held {
                 // `x = {}` clears a struct.
@@ -1399,12 +1530,12 @@ impl<'a> Parser<'a> {
                     return Ok(Expr::Assign(None, Box::new((place, Expr::Null))));
                 }
                 Some((true, _)) if op.is_none() => right = Expr::Copy(Box::new(right)),
-                Some((_, ty @ (Ty::Int(..) | Ty::Bool))) => {
+                Some((_, ty @ (Ty::Int(..) | Ty::Bool | Ty::Single))) => {
                     let value = match op {
-                        Some(op) => Expr::Binary(op, Box::new((Expr::Local(slot), right))),
+                        Some(op) => self.operation(op, Box::new((Expr::Local(slot), right))),
                         None => right,
                     };
-                    return Ok(Expr::Assign(None, Box::new((left, Expr::Cast(ty, Box::new(value))))));
+                    return Ok(Expr::Assign(None, Box::new((left, to(ty, value)))));
                 }
                 _ if op == Some(Op::Add) && self.chars.contains(&slot) => {
                     let place = self.computed(Op::Add, Box::new((Expr::Local(slot), right)));
@@ -1417,7 +1548,10 @@ impl<'a> Parser<'a> {
         if matches!(&right, Expr::List(list) if list.is_empty()) {
             right = Expr::Null;
         }
-        Ok(Expr::Assign(op, Box::new((left, right))))
+        if let Expr::Local(_) = left {
+            return Ok(Expr::Assign(op, Box::new((left, right))));
+        }
+        Ok(self.changed(op, left, right))
     }
 
     fn ternary(&mut self) -> Result<Expr> {
@@ -1427,7 +1561,8 @@ impl<'a> Parser<'a> {
         }
         let yes = self.assignment()?;
         self.need(":")?;
-        Ok(Expr::Pick(Box::new((test, yes, self.assignment()?))))
+        let no = self.assignment()?;
+        Ok(self.picked(test, yes, no))
     }
 
     fn binary(&mut self, least: u8) -> Result<Expr> {
@@ -1507,15 +1642,20 @@ impl<'a> Parser<'a> {
         Ok(match p {
             "-" => match self.unary()? {
                 Expr::Int(value) => Expr::Int(-value),
-                value => Expr::Neg(Box::new(value)),
+                value => self.turned(Expr::Neg(Box::new(value))),
             },
             "+" => self.unary()?,
             "*" => self.dereferenced()?,
             "!" => Expr::Not(Box::new(self.unary()?)),
-            "~" => Expr::Flip(Box::new(self.unary()?)),
+            "~" => {
+                let value = Expr::Flip(Box::new(self.unary()?));
+                self.turned(value)
+            }
             "&" => Expr::Address(Box::new(self.unary()?)),
-            "++" => Expr::Step { by: 1, before: true, place: Box::new(self.unary()?) },
-            "--" => Expr::Step { by: -1, before: true, place: Box::new(self.unary()?) },
+            "++" | "--" => {
+                let place = self.unary()?;
+                self.step(if p == "++" { 1 } else { -1 }, true, place)
+            }
             _ => {
                 self.at -= 1;
                 return self.postfix();
@@ -1534,6 +1674,10 @@ impl<'a> Parser<'a> {
         let wide = Expr::Call(self.names.add("wire"), vec![value, Expr::Int(i64::from(bits / 8))], line);
         let number = Expr::Index(Box::new(wide), Box::new(Expr::Int(0)));
         Ok(if signed { Expr::Cast(Ty::Int(bits, true), Box::new(number)) } else { number })
+    }
+
+    fn step(&self, by: i64, before: bool, place: Expr) -> Expr {
+        Expr::Step { by, before, ty: self.stored_type(&place), place: Box::new(place) }
     }
 
     fn postfix(&mut self) -> Result<Expr> {
@@ -1566,9 +1710,9 @@ impl<'a> Parser<'a> {
             } else if self.eat("(") {
                 left = Expr::CallValue(Box::new(left), self.list_until(")")?);
             } else if self.eat("++") {
-                left = Expr::Step { by: 1, before: false, place: Box::new(left) };
+                left = self.step(1, false, left);
             } else if self.eat("--") {
-                left = Expr::Step { by: -1, before: false, place: Box::new(left) };
+                left = self.step(-1, false, left);
             } else {
                 return Ok(left);
             }
@@ -1582,9 +1726,10 @@ impl<'a> Parser<'a> {
         let first = match tok {
             Tok::Int(value) => return Ok(Expr::Int(value)),
             Tok::Float(value) => return Ok(Expr::Float(value)),
+            Tok::Single(value) => return Ok(Expr::Single(value)),
             Tok::Str(text) => {
-                // Neighbouring strings are one; between them may be a name
-                // that stands for a format.
+                // Neighbouring strings are one, also those that stand for a
+                // format.
                 let mut whole = self.names.text(text).to_owned();
                 loop {
                     match (self.peek(), self.ahead(1)) {
@@ -1592,8 +1737,9 @@ impl<'a> Parser<'a> {
                             whole.push_str(self.names.text(next));
                             self.at += 1;
                         }
+                        // Those are macros of the prelude. All others only
+                        // give the console a colour.
                         (Some(Tok::Name(_)), Some(Tok::Str(_) | Tok::P("," | ")"))) => {
-                            whole.push_str("%d");
                             self.at += 1;
                         }
                         _ => return Ok(Expr::Str(self.names.add(&whole))),
@@ -1870,11 +2016,13 @@ impl Parser<'_> {
                     self.need(",")?;
                 }
                 let ty = self.parse_type()?;
-                params.push(self.slots);
+                let number = if ty.pointer || ty.reference { Ty::Any } else { self.number(ty.kind) };
+                params.push((self.slots, number));
+                self.known.insert(self.slots, self.known_of(&ty));
                 if let Some(Tok::Name(name)) = self.peek() {
                     self.at += 1;
                     let own = !ty.pointer && !ty.reference && self.out.types.inside(ty.kind);
-                    self.scopes.last_mut().expect("just added").insert(name, Var::Slot(self.slots, own, Ty::Any));
+                    self.scopes.last_mut().expect("just added").insert(name, Var::Slot(self.slots, own, number));
                 }
                 self.slots += 1;
             }

@@ -714,3 +714,241 @@ fn memory_is_set_to_a_value() {
         assert_eq!(run(code).unwrap(), wanted, "{code}");
     }
 }
+
+#[test]
+fn floats_are_rounded() {
+    for (code, wanted) in [
+        // 0.3f is a little more than 0.3.
+        (
+            "double time = 1000; int32 cut = 30; time = time * (1 - (float)min(cut, 100) / 100); return (int32)time;",
+            699,
+        ),
+        (
+            "double time = 1000; int32 cut = 30; time = time * (1 - (double)min(cut, 100) / 100); return (int32)time;",
+            700,
+        ),
+        ("float f = 0.1; double d = 0.1; return f == d;", 0),
+        ("float f = 0.1f; return f == 0.1f && f != 0.1;", 1),
+        ("float f = 16777216; f += 1; return f == 16777216;", 1),
+        ("float f = 16777216; f++; return f == 16777216;", 1),
+        ("int32 big = 16777217; return (int32)(float)big;", 16777216),
+        ("int64 hp = 123456789; hp = (int64)floor((float)(hp * 1.4f)); return hp;", 172839504),
+        ("float a = 3, b = 7; double c = a / b; return c == 3.0 / 7;", 0),
+        ("float a = 3; double b = 7; return a / b == 3.0 / 7;", 1),
+        ("narrow n{}; n.f = 0.1; return n.f == 0.1f;", 1),
+        ("narrow n{}; n.f = 0.1; n.f *= 3; return n.f == 0.1f * 3.0f && n.f != 0.1 * 3;", 1),
+        ("return third(3) == 1.0f && third(1) != 1.0 / 3;", 1),
+        ("return sizeof(float) * 10 + sizeof(double);", 48),
+        ("double d = a > 5 ? 1 : 0.5; return (a > 5 ? 1 : 0.5) / 2 * 100 + d;", 51),
+        ("return (int32)3e9 == INT_MIN && (uint32)3e9 == 3000000000;", 1),
+        ("double d = {}; float f = {}; return d + f + 1;", 1),
+    ] {
+        let program = program(&format!(
+            "#define min(a, b) (((a) < (b)) ? (a) : (b))\nstruct narrow {{ float f; }}; float third(float x) {{ return x / 3; }} int32 f(int32 a) {{ {code} }}"
+        ));
+        let mut world = World { state: program.state(), ..World::default() };
+        assert_eq!(program.call(&mut world, "f", &mut [Value::Int(7)]).unwrap().int().unwrap(), wanted, "{code}");
+    }
+}
+
+/// What does not fit is cut off, and a number without a sign has none after
+/// any calculation either.
+#[test]
+fn whole_numbers_have_their_size() {
+    for (code, wanted) in [
+        ("uint8 x = 255; x++; return x;", 0),
+        ("uint8 x = 0; return x-- * 1000 + x;", 255),
+        ("uint16 x = 0; return --x;", 65535),
+        ("int8 x = 127; ++x; return x;", -128),
+        ("uint16 x = 1; while (x-- > 0) {} return x;", 65535),
+        ("uint8 x = 200; x += 100; return x;", 44),
+        ("uint32 x = 3, y = 5; return (x - y) > 0;", 1),
+        ("uint32 x = 3, y = 5; int64 z = x - y; return z == 4294967294;", 1),
+        ("uint16 x = 3, y = 5; return x - y;", -2),
+        ("uint32 x = 3; return x < -1;", 1),
+        ("uint32 x = -1; return x == -1;", 1),
+        ("uint16 x = -1; return x == -1;", 0),
+        ("int32 x = -1; uint32 y = 5; return x < y;", 0),
+        ("int64 x = -1; uint32 y = 5; return x < y;", 1),
+        ("int16 x = -1; uint16 y = 5; return x < y;", 1),
+        ("std::vector<int32> v; return 3 < v.size() - 1;", 1),
+        ("std::vector<int32> v; int32 x = -1; return x < v.size();", 0),
+        ("uint32 x = 4000000000; return x * 2 == 3705032704;", 1),
+        ("uint32 x = 4000000000; return (x + x) / 1000000;", 3705),
+        ("uint32 x = 7; return x / -2;", 0),
+        ("uint32 x = 7; return -x / 1000000000;", 4),
+        ("uint32 x = 0; return ~x / 1000000000;", 4),
+        ("uint64 x = -1; return (x >> 60) + (x > 5) * 100 + (x / 2 > 5) * 1000;", 1115),
+        ("int64 x = -16; return x >> 2;", -4),
+        ("return -7 / 2 * 100 + -7 % 3;", -301),
+        ("return 7 % -3 * 10 + -7 / -2;", 13),
+        ("uint32 flags = 0xff; return flags & ~0x0f;", 0xf0),
+        ("uint32 flags = 1u << 31; return flags >> 31;", 1),
+        ("unit u; u.small = 0; u.small--; return u.small;", 255),
+        ("unit u; return (u.small = 300);", 44),
+        ("unit u; int32 n = u.small = 300; return n;", 44),
+        ("unit u; u.at.x = 32767; u.at.x++; return u.at.x;", -32768),
+        ("unit u; u.at.x = 5; uint32 big = 4294967295; return u.at.x < big;", 1),
+        ("unit u; unit* p = &u; p->at.x = -1; uint32 one = 1; return p->at.x < one;", 0),
+        ("int16 x = 0; int16* p = &x; *p = 40000; return x;", -25536),
+        ("uint8 x = 250; uint8* p = &x; *p += 10; (*p)--; return x;", 3),
+        ("uint32 x = 5; int32 y = -1; return (a > 5 ? y : x) > 100;", 1),
+        ("auto cut = [](uint8 x) { return x * 2; }; return cut(300);", 88),
+        ("return tiny(300) + tiny(-1);", 44 + 255),
+        ("e_big b = BIG; return b - 4294967295 == 1;", 0),
+        ("auto x = units[0].last; uint32 y = 1; units[0].last = -1; auto z = units[0].last; return z < y;", 0),
+        ("std::vector<uint32> v; v.push_back(3); uint32 five = 5; return (v[0] - five) / 1000000000;", 4),
+        ("std::vector<uint32> v; v.push_back(3); for (auto x : v) { return (x - 5) / 1000000000; } return 0;", 4),
+        ("std::shared_ptr<unit> p = std::make_shared<unit>(); p->id = -1; uint32 y = 1; return p->id < y;", 0),
+    ] {
+        let program = program(&format!(
+            "enum e_big : uint32 {{ BIG = 1 }}; uint8 tiny(int32 x) {{ return x; }} int32 f(int32 a) {{ {code} }}"
+        ));
+        let mut world = World { state: program.state(), hp: 50, ..World::default() };
+        assert_eq!(program.call(&mut world, "f", &mut [Value::Int(7)]).unwrap().int().unwrap(), wanted, "{code}");
+    }
+}
+
+#[test]
+fn sorted_maps_go_by_their_key() {
+    let join = "std::string s; for (const auto& [key, value] : m) { s += std::to_string(key); s += ' '; }";
+    for (kind, keys, wanted) in [
+        ("std::map<int32, int32>", "5, -3, 9, 0", "-3 0 5 9 "),
+        ("std::map<uint64, int32>", "5, -1, 3", "3 5 -1 "),
+        ("std::map<uint16, int32>", "5, 65535, 3", "3 5 65535 "),
+        ("std::unordered_map<int32, int32>", "5, -3, 9, 0", "5 -3 9 0 "),
+    ] {
+        let code = format!("{kind} m; for (auto k : {{ {keys} }}) m[k] = 1; {join} return s == \"{wanted}\";");
+        assert_eq!(run(&code).unwrap(), 1, "{kind}");
+    }
+    let texts =
+        "std::map<std::string, int32> m; m[\"b\"] = 2; m[\"a\"] = 1; m[\"B\"] = 3; m[\"ab\"] = 4; m[\"a\"] = 5;";
+    let code = format!("{texts} int32 s = 0; for (auto& it : m) s = s * 10 + it.second; return s;");
+    assert_eq!(run(&code).unwrap(), 3542);
+    // Large ones, with entries that go again.
+    let many = "std::map<int32, int32> m; for (int32 i = 0; i < 100; i++) m[i * 37 % 101] = i; m.erase(50); m.erase(m.begin());
+        int32 last = -1, bad = 0; for (auto& it : m) { if (it.first <= last || m[it.first] != it.second) bad++; last = it.first; }
+        return bad * 1000 + m.size();";
+    assert_eq!(run(many).unwrap(), 98);
+    let set = "std::set<std::string> s; s.insert(\"go\"); s.insert(\"at\"); s.insert(\"go\"); s.insert(\"by\");
+        std::string all; for (const auto& it : s) all += it; return all == \"atbygo\";";
+    assert_eq!(run(set).unwrap(), 1);
+    let copied = "std::unordered_map<int32, int32> m; m[3] = 1; m[1] = 2; std::map<int32, int32> s(m.begin(), m.end());
+        return s.begin()->first * 10 + s.size();";
+    assert_eq!(run(copied).unwrap(), 12);
+}
+
+#[test]
+fn entries_are_removed_and_sorted() {
+    let list = "std::vector<int32> v = { 4, 7, 6, 7, 8 };";
+    let all = "int32 s = 0; for (auto x : v) s = s * 10 + x; return s;";
+    for (code, wanted) in [
+        ("v.erase(std::remove_if(v.begin(), v.end(), [&](const int32& x) { return x == a; }), v.end());", 468),
+        ("v.erase(std::remove_if(v.begin(), v.end(), [](int32 x) { return x > 9; }), v.end());", 47678),
+        ("v.erase(std::remove_if(v.begin(), v.end(), [](int32 x) { return true; }), v.end());", 0),
+        ("v.erase(std::remove(v.begin(), v.end(), 7), v.end());", 468),
+        ("std::erase_if(v, [](int32 x) { return x % 2 == 0; });", 77),
+        ("std::sort(v.begin(), v.end());", 46778),
+        ("std::stable_sort(v.begin(), v.end(), [](int32 x, int32 y) { return x % 2 > y % 2; });", 77468),
+        // One that contradicts itself does no harm.
+        ("std::sort(v.begin(), v.end(), [](int32 x, int32 y) { return true; }); v.resize(1); v[0] = 1;", 1),
+    ] {
+        assert_eq!(run(&format!("{list} {code} {all}")).unwrap(), wanted, "{code}");
+    }
+    let structs = "std::vector<point> v; v.push_back({ 1, 2 }); v.push_back({ 3, 4 }); v.push_back({ 5, 6 });
+        v.erase(std::remove_if(v.begin(), v.end(), [&](point& p) { return p.x == 3; }), v.end());
+        return v.size() * 100 + v[0].y * 10 + v[1].y;";
+    assert_eq!(run(structs).unwrap(), 226);
+    let maps = "std::unordered_map<int32, int32> m; for (int32 i = 0; i < 9; i++) m[i] = i;
+        return std::erase_if(m, [](auto& it) { return it.second > 2; }) * 10 + m.size();";
+    assert_eq!(run(maps).unwrap(), 63);
+}
+
+#[test]
+fn lists_start_with_a_length() {
+    let text = "int32 f(int32 a) { size_t count = 3;
+        struct check { int32 idx; uint32 card[4]; check() : idx(7), card() {} };
+        std::vector<check> list(count); list[1].idx = 5; list[2].card[3] = 2;
+        std::vector<int32> plain(4), filled(2, 6), copy(filled); plain[3] = 1; copy[0] = 1;
+        std::vector<int32> part(copy.begin() + 1, copy.end());
+        return list.size() * 100000 + list[0].idx * 10000 + list[1].idx * 1000 + list[2].card[3] * 100
+            + plain.size() * 10 + plain[0] + plain[3] + filled[0] + copy[0] + part[0] + part.size(); }";
+    let program = program(text);
+    let mut world = World { state: program.state(), ..World::default() };
+    assert_eq!(program.call(&mut world, "f", &mut [Value::Int(7)]).unwrap(), Value::Int(375_255));
+}
+
+#[test]
+fn literals_have_escapes() {
+    for (code, wanted) in [
+        (r#"return '\0' + '\7' + '\12' + '\x1f' + '\e' + '\a';"#, 7 + 10 + 31 + 27 + 7),
+        (r#"return '\\' * 1000 + '\'' * 10 + '"' - '\"';"#, 92_390),
+        (r#"return '\255';"#, -83),
+        (r#"const char* t = "\x41\102\"\\\0330"; return strlen(t) * 1000 + t[0] + t[1] + t[4];"#, 6000 + 65 + 66 + 27),
+        (r#"const char* t = "\x41" "1" "\60" "0"; return strcmp(t, "A100") == 0;"#, 1),
+        (
+            r#"char t[64]; sprintf(t, "%" PRIu32 " of %" PRId64 "/%" PRIu64, a, 5, 6); return strcmp(t, "7 of 5/6") == 0;"#,
+            1,
+        ),
+        (r#"char t[64]; sprintf(t, "x" CL_RESET "%d", a); return strcmp(t, "x7") == 0;"#, 1),
+    ] {
+        assert_eq!(run(code).unwrap(), wanted, "{code}");
+    }
+}
+
+#[test]
+fn numbers_are_read_from_texts_like_in_c() {
+    for (code, wanted) in [
+        ("return strtol(\"99999999999999999999\", nullptr, 10) == INT64_MAX;", 1),
+        ("return strtol(\"-99999999999999999999\", nullptr, 10) < -9223372036854775807;", 1),
+        ("return strtol(\"-9223372036854775807\", nullptr, 10) == -9223372036854775807;", 1),
+        ("uint32 x = strtoul(\"99999999999999999999\", nullptr, 10); return x == 4294967295;", 1),
+        ("uint32 x = strtoul(\"-1\", nullptr, 10); return x == 4294967295;", 1),
+        ("uint32 x = strtoul(\"4294967297\", nullptr, 10); return x;", 1),
+        ("return strtoul(\"18446744073709551615\", nullptr, 10) >> 60;", 15),
+        ("return atoi(\"4294967297\") * 10 + atoi(\" \\t+5x\") + atoi(\"-\") + atoi(\"\");", 15),
+        ("return atoi(\"99999999999999999999\");", -1),
+        ("return atoi(\"\\xa0 5\");", 0),
+        ("char* end; int32 v = strtol(\"501x\", &end, 0); return v * 10 + (*end == 'x');", 5011),
+        ("char* end; int32 v = strtol(\"x\", &end, 0); return v * 10 + (*end == 'x');", 1),
+        (
+            "int32 t = 0, k = 0; const char* p = \"5000x\"; return (sscanf(p, \"%11d%n\", &t, &k) == 1 && p[k] == 'x') * 10000 + t + k;",
+            15004,
+        ),
+        ("return strcmpi(\"ABC\", \"abc\") == 0 && strcmpi(\"\\xc0\", \"\\xe0\") != 0;", 1),
+    ] {
+        assert_eq!(run(code).unwrap(), wanted, "{code}");
+    }
+}
+
+#[test]
+fn printed_texts_fit_their_room() {
+    for (code, wanted) in [
+        ("char t[6]; int32 n = snprintf(t, sizeof(t), \"%s\", \"abcdefgh\"); return n * 10 + strlen(t);", 85),
+        ("char t[6]; int32 n = safesnprintf(t, sizeof(t), \"%s\", \"abcdefgh\"); return n * 10 + strlen(t);", -5),
+        ("char t[6]; int32 n = safesnprintf(t, sizeof(t), \"%s\", \"abcde\"); return n * 10 + strlen(t);", 55),
+        (
+            "char t[40]; sprintf(t, \"%d %u %hd %hu\", 4294967295, -1, 40000, -1); return strcmp(t, \"-1 4294967295 -25536 65535\") == 0;",
+            1,
+        ),
+        (
+            "char t[40]; sprintf(t, \"%lld %llu %ld\", 5000000000, 5000000000, -5000000000); return strcmp(t, \"5000000000 5000000000 -5000000000\") == 0;",
+            1,
+        ),
+        (
+            "char t[40]; sprintf(t, \"%02.02f|%.03f|%7d|%-4s|%02X|%i\", 5.255, 1.0, 5, \"ab\", 10, 3); return strcmp(t, \"5.25|1.000|      5|ab  |0A|3\") == 0;",
+            1,
+        ),
+        ("char t[40]; sprintf(t, \"%.2f%%\", (float)1 / 3 * 100); return strcmp(t, \"33.33%\") == 0;", 1),
+    ] {
+        assert_eq!(run(code).unwrap(), wanted, "{code}");
+    }
+}
+
+#[test]
+fn numbers_may_be_named_with_std() {
+    let code = "std::string name = \"ab#cd\"; std::size_t at = name.find(\"#\");
+        if (at != std::string::npos) name = name.substr(0, at);
+        return name.length() * 10 + at;";
+    assert_eq!(run(code).unwrap(), 22);
+}
