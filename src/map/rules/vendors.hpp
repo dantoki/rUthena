@@ -306,7 +306,6 @@ static void host_buy_elsewhere(map_session_data* sd, int32 aid, int32 uid, const
 	deal.zeny = (int32)z;
 	if (pc_payzeny(sd, deal.zeny, LOG_TYPE_VENDING, shop.char_id) != 0)
 		return;
-	achievement_update_objective(sd, AG_SPEND_ZENY, 1, deal.zeny);
 	host_save_player(sd);
 	host_send_deal(0x3f12, &deal);
 }
@@ -432,6 +431,14 @@ static bool host_deal_buy(map_session_data* vsd, struct host_deal* deal) {
 	}
 	return true;
 }
+static bool host_same_stack(map_session_data* sd, const struct item* it) {
+	for (int32 i = 0; i < MAX_INVENTORY; i++) {
+		const struct item& have = sd->inventory.u.items_inventory[i];
+		if (have.nameid == it->nameid && have.bound == it->bound && have.expire_time == 0 && have.unique_id == it->unique_id && memcmp(have.card, it->card, sizeof(have.card)) == 0)
+			return true;
+	}
+	return false;
+}
 static bool host_deal_sell(map_session_data* pl_sd, struct host_deal* deal) {
 	if (!battle_config.feature_buying_store || !pl_sd->state.buyingstore || pl_sd->buyer_id != deal->store_id)
 		return false;
@@ -451,6 +458,9 @@ static bool host_deal_sell(map_session_data* pl_sd, struct host_deal* deal) {
 		w += itemdb_weight(nameid) * deal->amount[i];
 		zeny += (int64)deal->price[i] * deal->amount[i];
 		int32 how = pc_checkadditem(pl_sd, nameid, pl_sd->buyingstore.items[j].amount - left[j]);
+		// Those that are bound or have a name do not take others in.
+		if (how == CHKADDITEM_EXIST && !host_same_stack(pl_sd, &deal->items[i]))
+			how = CHKADDITEM_NEW;
 		if (how == CHKADDITEM_OVERAMOUNT || (how == CHKADDITEM_NEW && ++added > blank))
 			return false;
 	}
@@ -485,8 +495,14 @@ void host_deal_here(int32 fd) {
 	struct host_deal deal;
 	memcpy(&deal, RFIFOP(fd, 4), sizeof(struct host_deal));
 	map_session_data* sd = map_charid2sd(deal.store_char_id);
+	int32 paid = deal.zeny;
 	deal.done = sd != nullptr && (deal.kind == HOST_DEAL_BUY ? host_deal_buy(sd, &deal) : host_deal_sell(sd, &deal));
 	if (deal.kind == HOST_DEAL_BUY && !deal.done)
 		deal.count = 0;
+	// What was paid, for the achievements of the customer.
+	else if (deal.kind == HOST_DEAL_BUY)
+		deal.done = max(paid, 1);
 	host_send_deal(0x3f13, &deal);
 }
+// Only clients before 2010 send this, and it does not say which shop they saw.
+void clif_parse_PurchaseReq(int32 fd, map_session_data* sd) {}

@@ -55,6 +55,8 @@ pub(crate) enum Message {
         from: u16,
         bytes: Vec<u8>,
     },
+    /// An answer to a map that is not there any more, such as an instance.
+    Missed(Bytes),
     /// Someone is on this map now.
     Arrived {
         person: Person,
@@ -90,6 +92,7 @@ pub(crate) struct Hub {
     names: HashMap<(String, Vec<u8>), u32>,
     /// Records that changed while the current message was handled.
     changed: BTreeMap<(String, u32), Option<Arc<str>>>,
+    answers: Vec<(To, Bytes)>,
     people: HashMap<u32, Person>,
     people_by_name: HashMap<Vec<u8>, u32>,
     /// The map of everyone who is online.
@@ -116,6 +119,7 @@ impl Hub {
             records: HashMap::new(),
             names: HashMap::new(),
             changed: BTreeMap::new(),
+            answers: Vec::new(),
             people: HashMap::new(),
             people_by_name: HashMap::new(),
             places: HashMap::new(),
@@ -186,18 +190,17 @@ impl Hub {
             let records = changed.into_iter().map(|((kind, id), data)| Record { kind, id, data }).collect();
             self.outside.save(Changes { players: vec![], records });
         }
+        // Only now, so that a crash cannot leave both a full letter and a player
+        // who has its contents.
+        for (to, packet) in std::mem::take(&mut self.answers) {
+            self.outside.answer(to, packet);
+        }
     }
 
     pub fn handle(&mut self, message: Message) {
         match message {
-            Message::Packet { from, bytes } => {
-                let program = self.program.clone();
-                let Ok(Value::Obj(buffer)) = program.global(self, "packet_in") else { return };
-                if let Some(Node::List { values, .. }) = self.state.store.node_mut(buffer) {
-                    *values = bytes.iter().map(|b| Value::Int((*b).into())).collect();
-                }
-                self.rule("host_packet", &mut [Value::Int(from.into())]);
-            }
+            Message::Packet { from, bytes } => self.packet("host_packet", from, &bytes),
+            Message::Missed(bytes) => self.packet("host_missed", 0, &bytes),
             Message::Arrived { person, map } => {
                 let args = [person.id, person.party, person.guild].map(|n| Value::Int(n.into()));
                 let first = self.places.insert(person.id, map).is_none();
@@ -225,6 +228,15 @@ impl Hub {
             Message::Record(record) => self.keep(record),
             Message::Stop => {}
         }
+    }
+
+    fn packet(&mut self, rule: &str, from: u16, bytes: &[u8]) {
+        let program = self.program.clone();
+        let Ok(Value::Obj(buffer)) = program.global(self, "packet_in") else { return };
+        if let Some(Node::List { values, .. }) = self.state.store.node_mut(buffer) {
+            *values = bytes.iter().map(|b| Value::Int((*b).into())).collect();
+        }
+        self.rule(rule, &mut [Value::Int(from.into())]);
     }
 
     fn meet(&mut self, person: Person) {
@@ -316,7 +328,7 @@ impl Hub {
     }
 
     fn deliver(&mut self, to: To, bytes: Vec<u8>) {
-        self.outside.answer(to, bytes.into());
+        self.answers.push((to, bytes.into()));
     }
 }
 

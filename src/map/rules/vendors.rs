@@ -2,6 +2,7 @@
 //! from afar. rAthena finds them in one list; here each map only has its own.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard};
 
 use serde_json::Value as Json;
@@ -17,11 +18,21 @@ struct Vendor {
 
 /// By the account of the owner.
 #[derive(Default)]
-pub(crate) struct Vendors(RwLock<BTreeMap<u32, Vendor>>);
+pub(crate) struct Vendors {
+    open: RwLock<BTreeMap<u32, Vendor>>,
+    last: AtomicU32,
+}
 
 impl Vendors {
     fn all(&self) -> RwLockReadGuard<'_, BTreeMap<u32, Vendor>> {
-        self.0.read().unwrap_or_else(PoisonError::into_inner)
+        self.open.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The number of a new shop. Customers only tell this number and their
+    /// client shows the prices of the shop that has it, so no two shops on any
+    /// maps may ever share one.
+    pub fn number(&self) -> u32 {
+        self.last.fetch_add(1, Ordering::Relaxed).wrapping_add(1) & 0x7fff_ffff
     }
 
     /// Notes what a shop has now, or that it closed.
@@ -35,7 +46,7 @@ impl Vendors {
         if vendor.is_none() && !self.all().contains_key(&account) {
             return;
         }
-        let mut all = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        let mut all = self.open.write().unwrap_or_else(PoisonError::into_inner);
         match vendor {
             Some(vendor) => drop(all.insert(account, vendor)),
             None => drop(all.remove(&account)),

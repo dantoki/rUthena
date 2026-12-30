@@ -226,6 +226,12 @@ impl Realm {
             records.into_iter().for_each(|r| self.database.keep(r));
             for (to, packet) in answers {
                 quiet = false;
+                if let To::Map(map) = to
+                    && self.scenes.iter().all(|s| s.map.number() != Some(map))
+                {
+                    self.hub.handle(Message::Missed(packet));
+                    continue;
+                }
                 for scene in &mut self.scenes {
                     let number = scene.map.number().unwrap();
                     match to {

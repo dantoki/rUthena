@@ -589,6 +589,7 @@ impl Host for Map {
                 }
                 Value::Null
             }
+            ShopNumber => Value::Int(self.exits.as_ref().map_or(0, |e| e.vendors.number()).into()),
             ShopRead => {
                 let id = unit_id(int(0)?);
                 let Some(shop) = self.exits.as_ref().and_then(|e| e.vendors.get(id)) else { return Ok(false.into()) };

@@ -303,7 +303,7 @@ impl Outside for Arc<Shared> {
                 let worker = self.game().map_name(number).and_then(|name| self.worker_of(&name));
                 match worker {
                     Some(worker) => Shared::send(self, worker, Command::Hub { map: number, except: 0, packet }),
-                    None => warn!("the hub answers map {number}, which is not there"),
+                    None => self.exits.hub(Message::Missed(packet)),
                 }
             }
             To::AllBut(except) => {
@@ -568,6 +568,8 @@ impl WorldHandle {
         let map = saved.character.map.clone();
         let worker = self.worker_of(&map).with_context(|| format!("unknown map {map}"))?;
         link.claim(worker);
+        // Invitations that came while they were leaving.
+        self.0.exits.battlegrounds.forget(saved.character.account_id);
         let player = Box::new(Player::new(saved, link));
         self.0.send(worker, Command::Enter { player, map });
         Ok(())
@@ -889,6 +891,8 @@ impl Worker {
                 if map != 0 {
                     if let Some(map) = name(map).and_then(|name| self.maps.get_mut(&name)) {
                         map.hub_answer(&packet, true, now);
+                    } else {
+                        self.shared.exits.hub(Message::Missed(packet));
                     }
                 } else {
                     let except = name(except);

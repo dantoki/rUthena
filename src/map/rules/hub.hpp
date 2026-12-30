@@ -1052,6 +1052,30 @@ void host_start() {
 	record_load("fame", 1, &host_famous);
 	inter_auctions_fromsql();
 }
+// This never reached its map, so nobody will answer.
+void host_missed(int32 fd) {
+	int32 command = RFIFOW(fd, 0), number = RFIFOL(fd, 8), i;
+	if (command == 0x3f12) {
+		struct host_deal deal;
+		std::vector<struct item> items;
+		memcpy(&deal, RFIFOP(fd, 4), sizeof(struct host_deal));
+		number = deal.number;
+		ARR_FIND(0, host_on_the_way.size(), i, host_on_the_way[i].mail_id == number);
+		if (i == host_on_the_way.size())
+			return;
+		host_on_the_way.erase(host_on_the_way.begin() + i);
+		if (deal.kind == HOST_DEAL_SELL)
+			host_deal_items(deal, items);
+		host_give_back(deal.char_id, deal.kind, 0, deal.zeny, items);
+	} else if (command == 0x3f0b || command == 0x384a) {
+		ARR_FIND(0, host_on_the_way.size(), i, host_on_the_way[i].mail_id == number);
+		if (i == host_on_the_way.size())
+			return;
+		struct host_taken back = host_on_the_way[i];
+		host_on_the_way.erase(host_on_the_way.begin() + i);
+		host_put_back(back);
+	}
+}
 void host_packet(int32 fd) {
 	switch (RFIFOW(fd, 0)) {
 		case 0x2b1a: host_send_fame(fd); break;

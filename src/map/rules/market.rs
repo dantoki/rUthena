@@ -12,6 +12,7 @@ use rusthena_protocol::client::MapRequest;
 
 use super::realm::{Database, Packet, Realm};
 use super::tests::{MAP, Scene, TOWN, game, on_map_thread};
+use super::{Message, Person};
 use crate::cells::Cells;
 use crate::clif::{ClientLink, Outbox};
 use crate::map::Map;
@@ -534,6 +535,25 @@ fn far_vendings(ruleset: Ruleset) {
     assert_eq!((r.amount(2, POTION), r.amount(3, POTION), r.carted(1, POTION)), (15, 0, 5));
     assert_eq!((r.zeny(1), r.zeny(2), r.zeny(3)), (RICH + 1700, RICH - 1700, RICH));
 
+    // A shop on another map never has the same number: customers would see the
+    // prices of one and pay those of the other.
+    r.enter(1, Realm::new_merchant(4));
+    r.script(4, "setcart; getitem 512,1;");
+    let slot = r.at(4, APPLE);
+    r.send(4, Packet::new(0x0126).w(slot).l(1));
+    r.cast(4, VENDING, 1);
+    r.send(4, Packet::new(0x01b2).text("Junk", 80).b(1).w(2).w(1).l(500_000).sized());
+    r.check();
+    let other = r.look(3, 4).unwrap_or_else(|| panic!("{}", r.story(4)));
+    assert_ne!(other, shop);
+    r.quit(4);
+    r.database.players.remove(&1004);
+    // The request of old clients.
+    open(&mut r, 3);
+    r.send(3, Packet::new(0x0134).l(owner).w(1).w(2).sized());
+    r.check();
+    assert_eq!((r.zeny(3), r.amount(3, POTION)), (RICH, 0));
+
     // The customer leaves meanwhile: more than a letter holds comes in two.
     open(&mut r, 3);
     let one_each: Vec<_> = (0..7).map(|slot| (slot, 1)).collect();
@@ -545,6 +565,17 @@ fn far_vendings(ruleset: Ruleset) {
     letters.sort();
     assert_eq!(letters, [(1003, 0, 2), (1003, 0, 5)]);
     assert_eq!((r.zeny(1), r.carted(1, POTION), r.all_zeny()), (RICH + 2400, 4, all));
+
+    // The map the customer was on has ended, such as an instance.
+    open(&mut r, 2);
+    let (person, before) = (Person::of(&r.saved(2).character), r.zeny(2));
+    let exits = r.scenes[1].map.exits.clone().unwrap();
+    exits.hub(Message::Arrived { person: person.clone(), map: 999 });
+    r.buy(2, owner, shop, &[(1, 1)]);
+    assert_eq!((r.zeny(2), r.amount(2, APPLE)), (before - 100, 2));
+    assert_eq!(r.letters().into_iter().filter(|l| l.0 == 1002).collect::<Vec<_>>(), [(1002, 0, 1)]);
+    exits.hub(Message::Arrived { person, map: r.scenes[1].map.number().unwrap() });
+    r.settle();
 
     // The shop is gone meanwhile.
     open(&mut r, 2);

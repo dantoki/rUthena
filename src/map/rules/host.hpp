@@ -492,6 +492,8 @@ void host_take_bound(map_session_data* sd, uint32 char_id, int32 guild_id, int32
 	int32 count = sd != nullptr ? pc_bound_chk(sd, BOUND_GUILD, list) : 0;
 	if (sd != nullptr && count == 0)
 		return;
+	if (sd != nullptr && sd->state.trading)
+		trade_tradecancel(sd);
 	if (sd != nullptr && sd->state.storage_flag == 2)
 		storage_guild_storageclose(sd);
 	WFIFOHEAD(char_fd, 16 + sizeof(struct item) * MAX_INVENTORY);
@@ -603,6 +605,8 @@ void host_given_back(int32 fd) {
 		clif_buyvending(*sd, 0, 0, PURCHASEMC_STORE_INCORRECT);
 	else if (sd != nullptr && !result)
 		clif_buyingstore_trade_failed_seller(sd, BUYINGSTORE_TRADE_SELLER_FAILED, 0);
+	if (sd != nullptr && result > 0 && kind == HOST_DEAL_BUY)
+		achievement_update_objective(sd, AG_SPEND_ZENY, 1, result);
 	for (struct item& item : items) {
 		if (sd == nullptr || pc_additem(sd, &item, item.amount, type) != ADDITEM_SUCCESS)
 			left.push_back(item);

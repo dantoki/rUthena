@@ -209,6 +209,7 @@ natives! {
     ShopNote: "host_shop_note",
     ShopRead: "host_shop_read",
     ShopFind: "host_shop_find",
+    ShopNumber: "vending_getuid" | "buyingstore_getuid",
     /// The Sale tab of the cash shop, which all maps share.
     SaleLook: "host_sale",
     SaleAdd: "host_sale_add",

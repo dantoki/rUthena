@@ -347,6 +347,10 @@ void host_bg_join_active(map_session_data* sd, std::shared_ptr<s_battleground_ty
 	}
 	clif_bg_queue_entry_init(sd);
 	// Those who deserted it stay out.
+	if (sd->sc.getSCE(SC_ENTRY_QUEUE_NOTIFY_ADMISSION_TIME_OUT)) {
+		bg_queue_leave(sd, true);
+		return;
+	}
 	if (bg_team_join(bg_id, sd, true))
 		npc_event(sd, side.active_event.c_str(), 0);
 }
