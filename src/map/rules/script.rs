@@ -13,7 +13,6 @@ use rusthena_script::{Flow, Host as _, Scope, Symbol, Thread, Value, VarRef};
 use crate::map::Map;
 use crate::npc::Npc;
 use crate::script::ScriptHost;
-use crate::talk::Wait;
 
 /// The script that called a rule, as far as rules can see it.
 pub(crate) struct Caller {
@@ -90,7 +89,7 @@ impl Map {
         let player = player.or(caller.and_then(|c| c.player)).filter(|id| self.players.contains_key(id));
         let npc = caller.map(|c| c.npc.clone()).unwrap_or_else(|| self.game.npcs.system());
         let now = self.clock;
-        act(&mut ScriptHost { map: self, now, player, npc, wait: Wait::Nothing, dialogue: false, hops: 0 })
+        act(&mut ScriptHost::new(self, now, player, npc))
     }
 
     /// A property of a player that only the rules know.
@@ -256,7 +255,8 @@ impl ScriptHost<'_> {
             own: HashMap::new(),
             lengths: HashMap::new(),
             written: Vec::new(),
-            travels: !crate::errand::asks(&name.name()) && self.hops < crate::errand::HOPS,
+            travels: self.hops < crate::errand::HOPS
+                && (self.waits || self.reply.is_some() || !crate::errand::asks(&name.name())),
         };
         let mut list = Vec::with_capacity(args.len());
         for arg in &args.0 {

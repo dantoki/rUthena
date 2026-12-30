@@ -7,6 +7,9 @@ use rusthena_cpp::{Program, Value};
 use rusthena_data::items::LazyScript;
 use rusthena_script::Symbol;
 
+mod battleground;
+#[cfg(test)]
+mod battles;
 pub(crate) mod bindings;
 mod bridge;
 mod castles;
@@ -23,6 +26,7 @@ mod stocks;
 mod tree;
 pub mod update;
 
+pub(crate) use battleground::Battlegrounds;
 pub(crate) use castles::Castles;
 pub(crate) use engine::Engine;
 pub use host::Group;
@@ -65,6 +69,8 @@ pub type Settings = HashMap<String, String>;
 pub struct Texts {
     /// Texts for players by number.
     pub messages: HashMap<i64, String>,
+    /// Those of the part that all maps share.
+    pub shared: HashMap<i64, String>,
     /// Texts the rules read, like the message of the day.
     pub files: HashMap<String, String>,
 }
@@ -81,6 +87,8 @@ impl Rules {
 
 #[cfg(test)]
 mod atcommands;
+#[cfg(test)]
+mod auctions;
 #[cfg(test)]
 mod combat;
 #[cfg(test)]

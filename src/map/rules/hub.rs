@@ -14,6 +14,7 @@ use rusthena_protocol::server::Character;
 use tracing::{debug, error, warn};
 
 use super::names::{self, Native, native};
+use super::{Rules, Texts};
 use crate::worker::{Changes, Record};
 
 /// Guilds that gained experience and the like are written this often.
@@ -94,6 +95,7 @@ pub(crate) struct Hub {
     /// The map of everyone who is online.
     places: HashMap<u32, u16>,
     started: Instant,
+    texts: Arc<Texts>,
     pub(super) problems: HashSet<String>,
 }
 
@@ -105,7 +107,8 @@ fn name_key(name: &[u8]) -> Vec<u8> {
 const LAST: &str = "last";
 
 impl Hub {
-    pub fn new(program: Arc<Program>, records: Vec<Record>, people: Vec<Person>, outside: Box<dyn Outside>) -> Self {
+    pub fn new(rules: &Rules, records: Vec<Record>, people: Vec<Person>, outside: Box<dyn Outside>) -> Self {
+        let program = rules.hub.clone();
         let mut hub = Self {
             state: program.state(),
             program,
@@ -117,6 +120,7 @@ impl Hub {
             people_by_name: HashMap::new(),
             places: HashMap::new(),
             started: Instant::now(),
+            texts: rules.texts.clone(),
             problems: HashSet::new(),
         };
         records.into_iter().for_each(|record| hub.keep(record));
@@ -147,6 +151,7 @@ impl Hub {
             let now = Instant::now();
             if stop || now >= next_save {
                 next_save = now + SAVE_EVERY;
+                self.guarded(|hub| _ = hub.rule("host_auctions_end", &mut []));
                 self.guarded(Self::save);
             }
             if now >= next_letters {
@@ -237,7 +242,7 @@ impl Hub {
         }
     }
 
-    fn rule(&mut self, name: &str, args: &mut [Value]) -> Value {
+    pub(super) fn rule(&mut self, name: &str, args: &mut [Value]) -> Value {
         let program = self.program.clone();
         match program.call(self, name, args) {
             Ok(value) => value,
@@ -297,7 +302,7 @@ impl Hub {
     /// Each kind has its own number for the last one that was used.
     fn new_number(&mut self, kind: &str) -> u32 {
         // A kind keeps its place in this list, as it is also saved by it.
-        const KINDS: [&str; 7] = ["party", "guild", "pet", "homunculus", "mercenary", "elemental", "mail"];
+        const KINDS: [&str; 8] = ["party", "guild", "pet", "homunculus", "mercenary", "elemental", "mail", "auction"];
         let place = KINDS.iter().position(|k| *k == kind).unwrap_or(KINDS.len()) as u32;
         let last = self.records.get(LAST).and_then(|all| all.get(&place)).and_then(|n| n.parse().ok()).unwrap_or(0);
         let highest = self.records.get(kind).and_then(|all| all.last_key_value()).map_or(0, |(id, _)| *id);
@@ -425,6 +430,10 @@ impl Host for Hub {
             }
             // Everything that waits for a time is looked at in `run`.
             AddTimer | AddTimerInterval | DeleteTimer => Value::Int(-1),
+            Message => {
+                let text = self.texts.shared.get(&int(args.len() - 1)?).cloned();
+                program.new_text(self, text.unwrap_or_else(|| "??".into()))
+            }
             IsConnected => (int(0)? > 0).into(),
             ShowError | ShowWarning | ShowFatal => {
                 let text = program.format(self, args)?;

@@ -16,7 +16,6 @@ use crate::map::{Effect, Floor, Map, sees};
 use crate::path::line_is_clear;
 use crate::pc::Player;
 use crate::script::ScriptHost;
-use crate::talk::Wait;
 
 /// Stands for the connection to the hub.
 const HUB: u32 = 0x7fff_ffff;
@@ -281,7 +280,7 @@ impl Map {
         let mut thread = rusthena_script::Thread::new(program, 0);
         let now = self.clock;
         let player = Some(player).filter(|id| self.players.contains_key(id));
-        let mut host = ScriptHost { map: self, now, player, npc, wait: Wait::Nothing, dialogue: false, hops: 0 };
+        let mut host = ScriptHost::new(self, now, player, npc);
         if let Err(e) = thread.run(&mut host)
             && game.note_problem(&e.to_string())
         {
@@ -1118,6 +1117,20 @@ impl Host for Map {
                 let change = [int(0)?, int(1)?, int(2)?];
                 let exits = self.exits.as_ref();
                 exits.is_none_or(|e| e.castles.set(change[0], change[1], change[2])).into()
+            }
+            Battle => {
+                let what = program.string(self, args[0])?;
+                let numbers = [int(1)?, int(2)?, int(3)?, int(4)?];
+                let text = program.string(self, args[5])?;
+                Value::Int(self.battle(&what, numbers, &text))
+            }
+            BattleLook => {
+                if self.look_at_battles() {
+                    // The others would only hear of it with their next rule.
+                    let (rule, numbers, text) = ("host_bg_wake".to_owned(), [0; 4], String::new());
+                    self.effects.push(Effect::Everywhere { rule, numbers, text });
+                }
+                Value::Null
             }
             ListensNpc => {
                 let event = format!("{}::OnWhisperGlobal", String::from_utf8_lossy(&self.text(args[0])));

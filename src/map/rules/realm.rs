@@ -4,12 +4,14 @@ use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver as Inbox, channel};
 use std::sync::{Arc, Mutex};
 
+use rusthena_cpp::Value;
 use rusthena_data::Ruleset;
 use rusthena_protocol::client::MapRequest;
 use rusthena_protocol::server::{Character, Vanish};
 use rusthena_protocol::{Bytes, Pos};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
+use super::command::Goal;
 use super::tests::{MAP, SWORDMAN, Scene, TOWN, all, game, on_map_thread};
 use super::{Castles, Hub, Message, Outside, Person, Stocks, To};
 use crate::Packets;
@@ -91,9 +93,10 @@ impl Database {
     pub fn count(&self, item: u32) -> u32 {
         let own = self.players.values().flat_map(|p| [&p.inventory, &p.cart, &p.storage]).flatten().flatten();
         let own: u32 = own.filter(|s| s.item == item).map(|s| u32::from(s.amount)).sum();
-        // The storages of guilds are the only records with items in them that tests watch.
-        let guilds = self.records.values().filter(|r| r.kind == "guild_storage").filter_map(|r| r.data.as_deref());
-        own + guilds.map(|text| count_in(&serde_json::from_str(text).unwrap(), item)).sum::<u32>()
+        let kinds = ["guild_storage", "mail", "auction"];
+        let others =
+            self.records.values().filter(|r| kinds.contains(&r.kind.as_str())).filter_map(|r| r.data.as_deref());
+        own + others.map(|text| count_in(&serde_json::from_str(text).unwrap(), item)).sum::<u32>()
     }
 
     fn keep(&mut self, record: Record) {
@@ -139,12 +142,13 @@ impl Realm {
             hub: Some(to_hub),
             castles: Castles::of(&records),
             stocks: Stocks::of(&records),
+            battlegrounds: Default::default(),
         });
         scenes.iter_mut().for_each(|s| s.map.exits = Some(exits.clone()));
         let said = Said::default();
-        let program = scenes[0].map.game.rules.as_ref().unwrap().hub.clone();
+        let rules = scenes[0].map.game.rules.clone().unwrap();
         let people = database.players.values().map(|p| Person::of(&p.character)).collect();
-        let hub = Hub::new(program, records, people, Box::new(Notes(said.clone())));
+        let hub = Hub::new(&rules, records, people, Box::new(Notes(said.clone())));
         let mut realm = Self {
             scenes,
             hub,
@@ -180,6 +184,28 @@ impl Realm {
                     }
                     Effect::Order { map, order } => self.order(&map, order),
                     Effect::EventAll(label) => self.event_all(&label),
+                    Effect::Errand(errand) => {
+                        for scene in &mut self.scenes {
+                            let here = match &errand.goal {
+                                Goal::Everywhere => scene.map.name != errand.from,
+                                Goal::Map(map) => scene.map.name == *map,
+                                Goal::Player(id) => scene.map.players.contains_key(id),
+                            };
+                            if here {
+                                scene.map.run_errand((*errand).clone(), scene.now);
+                            }
+                        }
+                    }
+                    Effect::Answer(to, reply) => {
+                        for scene in &mut self.scenes {
+                            let wanted = to.player.is_some_and(|id| scene.map.players.contains_key(&id))
+                                || scene.map.name == to.map;
+                            if wanted && scene.map.answered(to.ticket, reply.clone()).is_none() {
+                                scene.map.run_events(scene.now);
+                                break;
+                            }
+                        }
+                    }
                     Effect::Warp { account_id, map, pos } => {
                         if let Some(to) = self.scenes.iter().position(|s| s.map.name == map) {
                             self.go(account_id, to, pos);
@@ -298,13 +324,25 @@ impl Realm {
         self.enter(scene, Self::new_player(id, items));
     }
 
+    /// What a variable of all maps holds.
+    pub fn number(&self, name: &str) -> i64 {
+        let var = rusthena_script::VarRef::named(name, 0, 0);
+        self.scenes[0].map.game.temp_vars().get(var).as_int()
+    }
+
+    pub fn text(&self, name: &str) -> String {
+        let var = rusthena_script::VarRef::named(name, 0, 0);
+        self.scenes[0].map.game.temp_vars().get(var).as_text().to_string()
+    }
+
     pub fn scene_of(&self, id: u32) -> usize {
         self.scenes.iter().position(|s| s.map.players.contains_key(&id)).unwrap()
     }
 
     pub fn quit(&mut self, id: u32) {
         let scene = self.scene_of(id);
-        let map = &mut self.scenes[scene].map;
+        let Scene { map, now, .. } = &mut self.scenes[scene];
+        map.farewell(id, *now);
         let player = map.leave(id, Vanish::LoggedOut).unwrap();
         map.exits.as_ref().unwrap().hub(Message::Left(Person::of(&player.saved.character)));
         self.settle();
@@ -456,7 +494,19 @@ fn guilds(ruleset: Ruleset) {
     let stories = r.story(1) + "\n---\n" + &r.story(2);
     assert_eq!(r.saved(2).character.guild, guild, "{stories}");
 
-    r.travel(2);
+    // Before the other map has heard about the guild, its members count there.
+    r.go(2, 1, Pos::new(50, 50));
+    let made = |r: &mut Realm, guild: u32| {
+        r.scenes[1].map.with_rules(|map| {
+            let program = map.program().unwrap();
+            let name = program.new_text(map, "Orc's Memory".into());
+            let mode = program.constant("IM_GUILD").unwrap();
+            map.rule("instance_create", &mut [Value::Int(guild.into()), name, Value::Int(mode)]).int().unwrap()
+        })
+    };
+    assert_eq!(made(&mut r, guild + 1), -2);
+    assert_ne!(made(&mut r, guild), -2);
+    r.wait(100);
     r.screen(2);
     r.send(1, Packet::new(0x017e).text("Player1 : to arms", 18).sized());
     assert!(r.sees(2, "to arms"));

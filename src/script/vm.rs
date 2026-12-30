@@ -123,6 +123,11 @@ impl Thread {
         self.program.line(self.pc.saturating_sub(1))
     }
 
+    /// Whether the script does nothing with the result of the running command.
+    pub fn ignores_result(&self) -> bool {
+        matches!(self.program.code.get(self.pc as usize), Some(Op::Pop))
+    }
+
     /// Gives the waiting command its result. Call [`Thread::run`] next.
     pub fn resume(&mut self, value: Value) {
         self.stack.push(value);

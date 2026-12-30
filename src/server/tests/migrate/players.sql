@@ -65,7 +65,7 @@ INSERT INTO mail (id, send_name, send_id, dest_name, dest_id, title, message, ti
  (9000000000, 'Second', 150001, 'Master Smith', 150000, 'Hello', 'Here is\nyour knife', UNIX_TIMESTAMP(), 0, 500, 0),
  (9000000001, 'Second', 150001, 'Gone', 149999, 'Lost', '', UNIX_TIMESTAMP(), 0, 7, 0);
 INSERT INTO mail_attachments (id, `index`, nameid, amount, refine, identify) VALUES (9000000000, 0, 1201, 1, 3, 1), (9000000000, 1, 501, 5, 0, 1);
-INSERT INTO auction (seller_id, seller_name, nameid) VALUES (150000, 'Master Smith', 1201);
+INSERT INTO auction (seller_id, seller_name, price, buynow, hours, nameid) VALUES (150000, 'Master Smith', 300, 900, 4, 1201);
 
 INSERT INTO guild_emblems VALUES ('World', 3, 'BMP', x'424d00ff', 4), ('World', 4, 'GIF', 'GIF89a', 1);
 INSERT INTO user_configs VALUES ('World', 2000000, '{"keys":[1]}'), ('World', 2000009, '{}');

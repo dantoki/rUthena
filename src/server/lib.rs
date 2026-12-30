@@ -372,7 +372,7 @@ async fn save_players(
                 sessions.kick(account);
             }
             Some(WorldEvent::Account(order)) => desk.handle(&db, &sessions, &order).await,
-            Some(WorldEvent::Query { map, ticket, text }) => {
+            Some(WorldEvent::Query(to, text)) => {
                 let (db, world) = (db.clone(), desk.world.clone());
                 // Saving players does not wait for it.
                 tokio::spawn(async move {
@@ -383,7 +383,7 @@ async fn save_players(
                             None
                         }
                     };
-                    world.answer(map, ticket, rows);
+                    world.answer(to, rows);
                 });
             }
             Some(WorldEvent::Shutdown) => desk.ending.notify_one(),

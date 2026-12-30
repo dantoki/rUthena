@@ -165,6 +165,9 @@ pub(crate) struct Engine {
     pub from_hub: bool,
     /// What this map knows of the castles.
     castles: u64,
+    /// The same about battlegrounds, and the team and queue of players here.
+    battles: u64,
+    pub(super) sides: HashMap<u32, (i64, i64)>,
     /// The version of the bound commands the rules know.
     pub(super) bindings: u64,
     /// Parties and guilds whose data is here.
@@ -382,6 +385,7 @@ impl Map {
             ..Engine::default()
         };
         self.engine.number = self.game.map_number(&self.name);
+        self.forget_walls();
         let number = self.engine.number.unwrap_or(0);
         let (width, height) = (self.cells.width(), self.cells.height());
         self.with_rules(|map| {
@@ -411,6 +415,12 @@ impl Map {
             map.engine.started = true;
             map.mind_castles();
         });
+    }
+
+    /// The walls of this map are gone, and their names free.
+    pub(crate) fn forget_walls(&self) {
+        let mut walls = self.game.walls.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        walls.retain(|_, map| *map != self.name);
     }
 
     /// Tells the rules whether scripts here have to hear about castles.
@@ -530,6 +540,7 @@ impl Map {
         self.engine.depth += 1;
         if self.engine.depth == 1 {
             self.look_at_castles();
+            self.look_at_battles();
             self.look_at_instances();
             self.look_at_talks();
         }
@@ -657,6 +668,50 @@ impl Map {
         for change in changes {
             self.rule("host_castle", &mut change.map(Value::Int));
         }
+    }
+
+    /// Takes over who is in which battleground, and what players here have to
+    /// hear about it. Returns whether anything was new.
+    pub(super) fn look_at_battles(&mut self) -> bool {
+        let Some(exits) = self.exits.clone() else { return false };
+        if exits.battlegrounds.version() == self.engine.battles || !self.has_rules() {
+            return false;
+        }
+        let map = self.map_number();
+        let here = self.players.values().filter(|p| self.engine.units.contains_key(&p.id()));
+        let here: Vec<_> = here.map(|p| (p.id(), [map, p.pos().x.into(), p.pos().y.into()])).collect();
+        let look = exits.battlegrounds.look(&here);
+        self.engine.battles = look.version;
+        for (team, place, events) in &look.teams {
+            self.rule_about("host_bg_team", [*team, place[0], place[1], place[2]], events);
+        }
+        let teams = self.make_list(look.teams.iter().map(|(team, ..)| *team));
+        self.rule("host_bg_only", &mut [Value::Obj(teams)]);
+        self.free(teams);
+        for (id, team, new, queue, _) in &look.players {
+            if self.engine.sides.insert(*id, (*team, *queue)).unwrap_or_default() != (*team, *queue) || *new {
+                self.unit_rule("host_bg_member", *id, &[Value::Int(*team), (*new).into(), Value::Int(*queue)]);
+            }
+        }
+        // These can lead to more changes, so everyone is up to date by now.
+        for (id, .., news) in look.players {
+            for news in news {
+                let Some(program) = self.program() else { return true };
+                let text = program.new_text(self, news.text);
+                let [what, a, b, c] = news.numbers.map(Value::Int);
+                self.unit_rule("host_bg_news", id, &[what, a, b, c, text]);
+            }
+        }
+        true
+    }
+
+    fn make_list(&mut self, values: impl Iterator<Item = i64>) -> Obj {
+        let of = self.engine.rules.as_ref().map(|r| r.program.any());
+        let node = match of {
+            Some(of) => Node::List { of, values: values.map(Value::Int).collect() },
+            None => unreachable!("only called with rules"),
+        };
+        self.engine.state.store.add(Place::Live, 0, node)
     }
 
     /// Runs a rule; nothing (null) comes back if it fails.
@@ -1137,6 +1192,9 @@ impl Map {
         if let Some(bonuses) = saved.status.get("bonuses") {
             self.unpack(object, "host_bonuses", "host_unpack_bonuses", bonuses);
         }
+        // The team and the queue the player is in.
+        self.engine.battles = 0;
+        self.look_at_battles();
         Some(())
     }
 
@@ -1389,6 +1447,7 @@ impl Map {
             map.engine.touched_items.retain(|f| *f != id);
             map.engine.saves.retain(|f| *f != id);
             map.engine.units.remove(&id);
+            map.engine.sides.remove(&id);
             map.engine.marked.remove(&id);
             map.free(object);
         });
@@ -1635,9 +1694,12 @@ impl Map {
 
     pub(crate) fn rule_about(&mut self, rule: &str, numbers: [i64; 4], text: &str) {
         let Some(program) = self.program() else { return };
-        let text = program.new_text(self, text.to_owned());
-        let [a, b, c, d] = numbers.map(Value::Int);
-        self.rule(rule, &mut [a, b, c, d, text]);
+        // The text would be gone if it were made before.
+        self.with_rules(|map| {
+            let text = program.new_text(map, text.to_owned());
+            let [a, b, c, d] = numbers.map(Value::Int);
+            map.rule(rule, &mut [a, b, c, d, text]);
+        });
     }
 
     /// Whether moving this unit concerns the rules: ground effects react to

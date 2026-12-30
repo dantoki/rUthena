@@ -139,7 +139,7 @@ const HUB_HEADERS: [&str; 26] = [
     "char/int_clan",
     "char/int_achievement",
 ];
-const HUB_CODE: [&str; 11] = [
+const HUB_CODE: [&str; 12] = [
     "inter",
     "int_party",
     "int_guild",
@@ -149,6 +149,7 @@ const HUB_CODE: [&str; 11] = [
     "int_mercenary",
     "int_elemental",
     "int_mail",
+    "int_auction",
     "int_clan",
     "int_achievement",
 ];
@@ -162,12 +163,22 @@ const WRAPPED: [(&str, &[&str]); 11] = [
     ("pc", &["pc_paycash("]),
     ("cashshop", &["cashshop_buylist("]),
     ("npc", &["npc_buylist(", "npc_cashshop_buylist(", "npc_barter_purchase("]),
-    ("map", &["map_setmapflag_sub("]),
+    ("map", &["map_setmapflag_sub(", "map_iwall_set(", "map_iwall_remove("]),
     ("atcommand", &["ACMD_FUNC(mapinfo)"]),
     ("battle", &["battle_set_value("]),
-    ("clif", &["clif_refresh(", "clif_skill_nodamage(", "clif_parse_WisMessage(", "clif_parse_stylist_buy("]),
+    (
+        "clif",
+        &[
+            "clif_refresh(",
+            "clif_skill_nodamage(",
+            "clif_parse_WisMessage(",
+            "clif_parse_stylist_buy(",
+            "clif_parse_Auction_register(",
+            "clif_parse_Auction_bid(",
+        ],
+    ),
     ("party", &["party_reply_invite(", "party_member_added(", "party_recv_info("]),
-    ("guild", &["guild_reply_invite(", "guild_member_added(", "guild_recv_info("]),
+    ("guild", &["guild_reply_invite(", "guild_member_added(", "guild_recv_info(", "guild_expulsion("]),
     ("channel", &["channel_pccolor(", "channel_pcsetopt("]),
     (
         "script",
@@ -262,7 +273,8 @@ pub fn load(source: &Source, names: &Names, rates: Rates) -> anyhow::Result<Rule
     let shared = own("shared.hpp", include_str!("shared.hpp"));
     let host = own("host.hpp", include_str!("host.hpp"));
     let own_commands = own("commands.hpp", include_str!("commands.hpp"));
-    files.splice(HEADERS.len()..HEADERS.len(), [shared.clone(), host, own_commands]);
+    let battles = own("battleground.hpp", include_str!("battleground.hpp"));
+    files.splice(HEADERS.len()..HEADERS.len(), [shared.clone(), host, battles, own_commands]);
     let mut defines = vec![("PACKETVER", CLIENT)];
     if source.ruleset == Ruleset::PreRenewal {
         defines.push(("PRERE", 1));
@@ -326,8 +338,9 @@ pub(crate) fn barters(source: &Source) -> anyhow::Result<String> {
 pub(crate) fn texts(source: &Source) -> anyhow::Result<Texts> {
     let files = FILES.into_iter().filter_map(|file| Some((file.to_owned(), source.read(file).ok()?)));
     let revision = source.read("rules/COMMIT").ok().map(|text| ("revision".to_owned(), text.trim().to_owned()));
-    let messages = messages(&source.read("conf/msg_conf/map_msg.conf")?);
-    Ok(Texts { messages, files: files.chain(revision).collect() })
+    let [messages, shared] = ["map", "char"].map(|of| source.read(&format!("conf/msg_conf/{of}_msg.conf")));
+    let (messages, shared) = (self::messages(&messages?), self::messages(&shared?));
+    Ok(Texts { messages, shared, files: files.chain(revision).collect() })
 }
 
 /// The settings of `conf/battle` in the order of reading, then own ones, which

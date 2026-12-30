@@ -179,6 +179,8 @@ pub struct Player {
     pub(crate) shop: Option<u32>,
     /// The NPC in whose touch area the player stands.
     pub(crate) touching: Option<u32>,
+    /// Where somebody who quits a battleground comes back.
+    pub(crate) returns: Option<(String, Pos)>,
     /// Whom to follow after the next change of the map.
     pub(crate) follows: Option<u32>,
     /// The party and the guild a game master listens to.
@@ -206,6 +208,7 @@ impl Player {
             link,
             dir: Dir::South,
             head: 0,
+            returns: None,
             walk: None,
             loaded: false,
             greeted: false,

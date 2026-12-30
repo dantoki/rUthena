@@ -337,8 +337,8 @@ fn every_script_command() {
             std::thread::sleep(std::time::Duration::from_millis(5));
             s.look();
             // Nobody keeps a database here.
-            for (map, ticket, _) in std::mem::take(&mut s.questions) {
-                s.world.handle().answer(map, ticket, None);
+            for (to, _) in std::mem::take(&mut s.questions) {
+                s.world.handle().answer(to, None);
             }
             done = s.clients[&1].seen.iter().any(|p| holds(p, &mark));
         }
@@ -492,10 +492,10 @@ fn scripts_that_wait_and_reach_out() {
         asked = asked.take().or_else(|| s.questions.pop());
         asked.is_some()
     });
-    let (map, ticket, text) = asked.unwrap();
+    let (to, text) = asked.unwrap();
     assert_eq!(text, "SELECT a, b");
     let row = |a: &str, b: Option<&str>| vec![Some(a.to_owned()), b.map(str::to_owned)];
-    s.world.handle().answer(map, ticket, Some(vec![row("1", Some("one")), row("2", None)]));
+    s.world.handle().answer(to, Some(vec![row("1", Some("one")), row("2", None)]));
     s.hears(1, "rows 2 2 one it\\\\'");
 
     pick(&mut s, 6);

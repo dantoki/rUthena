@@ -96,8 +96,8 @@ pub(super) struct Server {
     pub(super) clients: BTreeMap<u32, Client>,
     pub(super) saved: HashMap<u32, Saved>,
     pub(super) connections: u64,
-    /// What scripts asked the database: the map, a number, and the text.
-    pub(super) questions: Vec<(String, u32, String)>,
+    /// What scripts asked the database, and where they wait.
+    pub(super) questions: Vec<(crate::waiting::Address, String)>,
 }
 
 pub(super) fn command(packet: &Bytes) -> u16 {
@@ -204,7 +204,7 @@ impl Server {
         while let Ok(event) = self.events.try_recv() {
             match event {
                 WorldEvent::Left(left) => drop(self.saved.insert(left.saved.character.account_id, left.saved)),
-                WorldEvent::Query { map, ticket, text } => self.questions.push((map, ticket, text)),
+                WorldEvent::Query(to, text) => self.questions.push((to, text)),
                 _ => {}
             }
         }

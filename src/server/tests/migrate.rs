@@ -108,9 +108,15 @@ async fn a_server_moves_to_rusthena() {
     let report = migrate::run(&config, &databases.urls[0], false).await.unwrap();
     assert_eq!(databases.checksum(0).await, before, "rAthena's database was changed");
     let text = report.text(usize::MAX);
-    for (what, count) in
-        [("accounts", 5), ("characters", 4), ("parties", 1), ("guilds", 1), ("letters", 1), ("pets", 2)]
-    {
+    for (what, count) in [
+        ("accounts", 5),
+        ("characters", 4),
+        ("parties", 1),
+        ("guilds", 1),
+        ("letters", 1),
+        ("auctions", 1),
+        ("pets", 2),
+    ] {
         assert_eq!(report.taken(what), count, "{what}");
     }
     for told in [
@@ -132,7 +138,6 @@ async fn a_server_moves_to_rusthena() {
         "Ghosts (4)",
         "castle 1 of guild 4",
         "from Second to Gone, 7 zeny, 0 items",
-        "auction (1 entries)",
         "\"#wrong\" of Master Smith",
         "Second (clan 9)",
         "Same Place (3)",
@@ -216,6 +221,9 @@ async fn a_server_moves_to_rusthena() {
     assert_eq!(record(&db, "homunculus", 31).await["exp"], 5_000_000_000u64);
     assert_eq!(record(&db, "mailbox", 150_000).await, json!({ "ids": [1] }));
     assert_eq!(record(&db, "mail", 1).await["item"][1]["amount"], 5);
+    let auction = record(&db, "auction", 1).await;
+    assert_eq!((&auction["seller_id"], &auction["item"]["nameid"]), (&json!(150_000), &json!(1201)));
+    assert_eq!((&auction["item"]["amount"], &auction["price"]), (&json!(1), &json!(300)));
     assert_eq!(record(&db, "fame", 1).await["list"][0][0]["fame"], 900);
 
     // Only once, and never into rAthena's own database.

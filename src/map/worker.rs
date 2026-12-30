@@ -32,8 +32,8 @@ use crate::pc::{Player, Saved};
 use crate::plugins::{self, Instances, Loader};
 use crate::reload::{self, Origin, Renewal, What};
 use crate::rules::command::{Gather, Goal, Online, Visit};
-use crate::rules::{AUTOTRADE, Castles, Group, Hub, Message, Outside, Person, Rules, Stocks, To};
-use crate::waiting::Rows;
+use crate::rules::{AUTOTRADE, Battlegrounds, Castles, Group, Hub, Message, Outside, Person, Rules, Stocks, To};
+use crate::waiting::{Address, Reply, Rows};
 
 pub(crate) const STACK: usize = 64 << 20;
 const TICK: Duration = Duration::from_millis(10);
@@ -93,11 +93,8 @@ pub(crate) enum Command {
     },
     /// An `@command` about somebody on another map.
     Visit(Box<Visit>),
-    Rows {
-        map: String,
-        ticket: u32,
-        rows: Rows,
-    },
+    /// What a script waits for.
+    Answer(Address, Reply),
     /// A script command about something or somebody here.
     Errand(Box<Errand>),
     /// An `@command` about everyone.
@@ -160,7 +157,7 @@ pub enum WorldEvent {
     /// Somebody changes an account or character by its name.
     Account(AccountOrder),
     /// A script asks the database. [`WorldHandle::answer`] takes the rows.
-    Query { map: String, ticket: u32, text: String },
+    Query(Address, String),
     /// A game master ends the server.
     Shutdown,
     /// Nothing follows this: every worker has ended.
@@ -186,6 +183,7 @@ pub(crate) struct Exits {
     pub hub: Option<Sender<Message>>,
     pub castles: Castles,
     pub stocks: Stocks,
+    pub battlegrounds: Battlegrounds,
 }
 
 impl Exits {
@@ -388,7 +386,7 @@ impl World {
         let castles = Castles::of(&records);
         let stocks = Stocks::of(&records);
         let hub = game.rules.is_some().then_some(to_hub);
-        let exits = Arc::new(Exits { events: events.clone(), hub, castles, stocks });
+        let exits = Arc::new(Exits { events: events.clone(), hub, castles, stocks, battlegrounds: Default::default() });
         for map in owned.iter_mut().flat_map(HashMap::values_mut) {
             map.exits = Some(exits.clone());
         }
@@ -408,8 +406,8 @@ impl World {
         });
         let hub = match &game.rules {
             Some(rules) => {
-                let (program, outside) = (rules.hub.clone(), Box::new(shared.clone()));
-                let run = move || Hub::new(program, records, people, outside).run(hub_inbox);
+                let (rules, outside) = (rules.clone(), Box::new(shared.clone()));
+                let run = move || Hub::new(&rules, records, people, outside).run(hub_inbox);
                 let thread = std::thread::Builder::new().name("hub".into()).stack_size(STACK);
                 Some(thread.spawn(run).context("starting the hub")?)
             }
@@ -525,9 +523,9 @@ impl WorldHandle {
     }
 
     /// What the database says to [`WorldEvent::Query`].
-    pub fn answer(&self, map: String, ticket: u32, rows: Rows) {
-        if let Some(worker) = self.0.worker_of(&map) {
-            self.0.send(worker, Command::Rows { map, ticket, rows });
+    pub fn answer(&self, to: Address, rows: Rows) {
+        if let Some(worker) = self.0.worker_of(&to.map) {
+            self.0.send(worker, Command::Answer(to, Reply::Database(rows)));
         }
     }
 
@@ -687,6 +685,7 @@ impl Worker {
             reload::guarded("a reload", "", || renewal.change_common());
             if renewal.scripts {
                 self.shared.exits.stocks.renew();
+                self.shared.exits.battlegrounds.renew();
             }
             *self.shared.game.write().unwrap_or_else(PoisonError::into_inner) = renewal.game.clone();
         }
@@ -894,10 +893,9 @@ impl Worker {
                 self.run_errand(errand);
                 self.apply_all();
             }
-            Command::Rows { map, ticket, rows } => {
-                if let Some(map) = self.maps.get_mut(&map) {
-                    map.answered(ticket, rows);
-                }
+            Command::Answer(to, reply) => {
+                self.deliver(to, reply);
+                self.apply_all();
             }
             Command::Gather(gather) => self.gather(&gather),
             Command::Plugins(set) => self.use_plugins(set),
@@ -927,6 +925,29 @@ impl Worker {
         match map.and_then(|map| self.shared.worker_of(&map)).filter(|worker| *worker != self.index) {
             Some(worker) => self.shared.send(worker, Command::Errand(errand)),
             None => debug!("nobody is there for {errand:?}"),
+        }
+    }
+
+    /// Brings an answer to the script that waits for it, which goes on at once.
+    fn deliver(&mut self, mut to: Address, reply: Reply) {
+        let now = self.now();
+        let mut reply = Some(reply);
+        let at = to.player.and_then(|id| self.locations.get(&id)).cloned();
+        for name in at.into_iter().chain([to.map.clone()]) {
+            let Some(map) = self.maps.get_mut(&name) else { continue };
+            let Some(said) = reply.take() else { return };
+            reply = map.answered(to.ticket, said);
+            if reply.is_none() {
+                return map.run_events(now);
+            }
+        }
+        // The player has gone to another map with the script.
+        let map = to.player.and_then(|id| self.game.online(id)).map(|o| o.map);
+        if let (Some(worker), Some(reply)) = (map.and_then(|map| self.shared.worker_of(&map)), reply)
+            && worker != self.index
+            && to.go_on()
+        {
+            self.shared.send(worker, Command::Answer(to, reply));
         }
     }
 
@@ -1119,7 +1140,9 @@ impl Worker {
             }
         }
         for place in &dungeon.places {
-            self.maps.remove(&place.name);
+            if let Some(map) = self.maps.remove(&place.name) {
+                map.forget_walls();
+            }
         }
         self.game.dungeons.remove(id);
         info!("instance {id} ends: {why:?}");
@@ -1186,9 +1209,13 @@ impl Worker {
                 }
             }
             Effect::Errand(errand) => self.run_errand(errand),
-            Effect::Ask { map, ticket, text } => {
-                let _ = self.shared.events.send(WorldEvent::Query { map, ticket, text });
+            Effect::Ask(to, text) => {
+                let _ = self.shared.events.send(WorldEvent::Query(to, text));
             }
+            Effect::Answer(to, reply) => match self.shared.worker_of(&to.map) {
+                Some(worker) => self.shared.send(worker, Command::Answer(to, reply)),
+                None => debug!("nobody waits at {to:?}"),
+            },
             Effect::ChangeTables => self.change_tables(),
             Effect::Gather(master, line) => {
                 let gather = Arc::new(Gather::new(master, line, self.shared.workers.len()));

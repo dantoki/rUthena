@@ -25,6 +25,8 @@ const COOLDOWNS: usize = 20;
 const HOMUNCULUS_SKILLS: std::ops::Range<i64> = 8001..8060;
 const LETTER_ITEMS: usize = 5;
 const FAMOUS: usize = 10;
+/// What the table of auctions leaves out, as it is the same for each.
+const OFFERED: &str = ", 1 AS amount, 1 AS identify, 0 AS equip, 0 AS expire_time, 0 AS bound, 0 AS favorite";
 
 pub struct Groups {
     pub parties: Vec<Row>,
@@ -46,6 +48,7 @@ pub struct Groups {
     achievements: HashMap<u32, Vec<Row>>,
     letters: Vec<Row>,
     attachments: HashMap<i64, Vec<Stack>>,
+    auctions: Vec<Row>,
     /// The last number each kind of record used, in the order of the hub.
     last: [u64; 6],
 }
@@ -83,6 +86,7 @@ impl Groups {
             achievements,
             letters: source.all("mail", "", "ORDER BY id").await?,
             attachments,
+            auctions: source.all("auction", OFFERED, "ORDER BY auction_id").await?,
             last: ["party", "guild", "pet", "homunculus", "mercenary", "elemental"].map(|table| source.last(table)),
         })
     }
@@ -109,6 +113,7 @@ impl Groups {
         report.count("achievements", count);
         orphans("achievements", &self.achievements, report);
         self.letters(&ids, known, &mut out, report);
+        self.auctions(&ids, known, &mut out, report);
         out.push(record("fame", 1, json!({ "list": famous(heroes) })));
         out
     }
@@ -517,6 +522,37 @@ impl Groups {
         }
         report.count("letters", number as usize);
         out.extend(boxes.into_iter().map(|(id, letters)| record("mailbox", id, json!({ "ids": letters }))));
+    }
+}
+
+impl Groups {
+    fn auctions(&self, ids: &HashSet<u32>, known: &Known, out: &mut Vec<Record>, report: &mut Report) {
+        let mut number = 0;
+        for row in &self.auctions {
+            let (seller, name) = (row.id("seller_id"), row.text("seller_name"));
+            let mut buyer = row.id("buyer_id");
+            if buyer != 0 && !ids.contains(&buyer) {
+                let bid = format!("{} zeny of {}", row.small("price"), row.text("buyer_name"));
+                report.lost("bids of characters who are gone", bid);
+                buyer = 0;
+            }
+            if !ids.contains(&seller) && buyer == 0 {
+                report.lost("auctions of characters who are gone", name);
+                continue;
+            }
+            let items = checked(vec![stack(row)], known, false, &format!("an auction of {name}"), report);
+            let Some(offered) = items.iter().flatten().next() else { continue };
+            number += 1;
+            let buyer_name = if buyer == 0 { String::new() } else { cut(&row.text("buyer_name"), 23) };
+            let auction = json!({
+                "auction_id": number, "seller_id": seller, "seller_name": cut(&name, 23), "buyer_id": buyer,
+                "buyer_name": buyer_name, "item": item(offered), "item_name": cut(&row.text("item_name"), 49),
+                "type": row.small("type"), "hours": row.small("hours").max(0), "price": row.small("price"),
+                "buynow": row.small("buynow"), "timestamp": row.number("timestamp"),
+            });
+            out.push(record("auction", number, auction));
+        }
+        report.count("auctions", number as usize);
     }
 }
 

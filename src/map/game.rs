@@ -121,6 +121,8 @@ pub struct Common {
     pub(crate) bindings: Bindings,
     /// What scripts changed about items and monsters.
     pub(crate) changes: crate::changes::Changed,
+    /// The walls that scripts built, and on which map.
+    pub(crate) walls: Mutex<HashMap<String, String>>,
     /// Everyone in the world by account.
     online: RwLock<HashMap<u32, Online>>,
 }
@@ -169,6 +171,7 @@ impl Game {
             settings: Mutex::default(),
             bindings: Bindings::default(),
             changes: Default::default(),
+            walls: Mutex::default(),
             online: RwLock::default(),
         };
         Self {

@@ -542,6 +542,77 @@ int32 intif_parse_Mail_getattach(int32 fd) {
 	WFIFOSET(char_fd, WFIFOW(char_fd, 2));
 	return 1;
 }
+// Auctions
+// The hub returns the fee too if there cannot be an auction.
+int32 intif_Auction_register(struct auction_data* auction) {
+	int32 len = sizeof(struct auction_data) + 4;
+	auction->timestamp = auction->hours * battle_config.auction_feeperhour;
+	WFIFOHEAD(char_fd, len);
+	WFIFOW(char_fd, 0) = 0x3051;
+	WFIFOW(char_fd, 2) = len;
+	memcpy(WFIFOP(char_fd, 4), auction, sizeof(struct auction_data));
+	WFIFOSET(char_fd, len);
+	return 1;
+}
+// The place in the inventory can hold something else by now than what the
+// player showed, and negative prices made zeny.
+void clif_parse_Auction_register(int32 fd, map_session_data* sd) {
+	const PACKET_CZ_AUCTION_ADD* p = reinterpret_cast<PACKET_CZ_AUCTION_ADD*>(RFIFOP(fd, 0));
+	int32 price = p->now_money, most = p->max_money, idx = sd->auction.index;
+	if (!battle_config.feature_auction || sd->auction.amount < 1)
+		return;
+	struct item* item = &sd->inventory.u.items_inventory[idx];
+	std::shared_ptr<item_data> id = item_db.find(item->nameid);
+	if (price < 0 || most <= 0 || sd->state.trading || sd->state.vending || sd->state.buyingstore || sd->state.storage_flag
+		|| id == nullptr || item->equip != 0 || item->equipSwitch != 0 || item->expire_time || !item->identify
+		|| !(id->type == IT_ARMOR || id->type == IT_PETARMOR || id->type == IT_WEAPON || id->type == IT_CARD || id->type == IT_ETC || id->type == IT_SHADOWGEAR)
+		|| !pc_can_give_items(sd) || !itemdb_canauction(item, pc_get_group_level(sd))) {
+		clif_parse_Auction_cancelreg(fd, sd);
+		clif_Auction_message(fd, 2);
+		return;
+	}
+	original_clif_parse_Auction_register(fd, sd);
+	host_save_player(sd);
+}
+void clif_parse_Auction_bid(int32 fd, map_session_data* sd) {
+	const PACKET_CZ_AUCTION_BUY* p = reinterpret_cast<PACKET_CZ_AUCTION_BUY*>(RFIFOP(fd, 0));
+	int32 bid = p->money;
+	if (!battle_config.feature_auction || bid <= 0 || sd->state.trading || sd->state.vending || sd->state.buyingstore) {
+		clif_Auction_message(fd, 0);
+		return;
+	}
+	original_clif_parse_Auction_bid(fd, sd);
+	host_save_player(sd);
+}
+// What an auction or a bid took and did not need.
+void host_auction_back(int32 fd) {
+	int32 zeny = RFIFOL(fd, 12), result = RFIFOL(fd, 16);
+	struct item item;
+	memcpy(&item, RFIFOP(fd, 20), sizeof(struct item));
+	map_session_data* sd = map_charid2sd(RFIFOL(fd, 4));
+	int32 number = RFIFOL(fd, 8);
+	if (sd != nullptr) {
+		clif_Auction_message(sd->fd, result);
+		if (item.nameid > 0 && pc_additem(sd, &item, item.amount, LOG_TYPE_AUCTION) == ADDITEM_SUCCESS)
+			item.nameid = 0;
+		if (zeny > 0 && zeny <= MAX_ZENY - sd->status.zeny && pc_getzeny(sd, zeny, LOG_TYPE_AUCTION) == 0)
+			zeny = 0;
+		host_save_player(sd);
+	}
+	int32 size = 12 + (item.nameid > 0 ? sizeof(struct item) : 0);
+	WFIFOHEAD(char_fd, 12 + sizeof(struct item));
+	WFIFOW(char_fd, 0) = 0x3f08;
+	WFIFOW(char_fd, 2) = size;
+	WFIFOL(char_fd, 4) = number;
+	WFIFOL(char_fd, 8) = zeny;
+	if (item.nameid > 0)
+		memcpy(WFIFOP(char_fd, 12), &item, sizeof(struct item));
+	WFIFOSET(char_fd, size);
+	if (sd != nullptr && result == 1) {
+		clif_parse_Auction_cancelreg(sd->fd, sd);
+		intif_Auction_requestlist(sd->status.char_id, 7, 0, "", 1);
+	}
+}
 // An answer or news from the hub, which is in packet_in.
 void host_hub() {
 	map_session_data* sd;
@@ -560,6 +631,7 @@ void host_hub() {
 				host_clan_removed(sd);
 			break;
 		case 0x3f0a: host_take_bound(map_charid2sd(RFIFOL(char_fd, 2)), RFIFOL(char_fd, 2), RFIFOL(char_fd, 6), BOUND_MISSED); break;
+		case 0x3f0b: host_auction_back(char_fd); break;
 		case 0x3f10: host_told(); break;
 		case 0x3f11: host_untold(); break;
 		case 0x3818:
@@ -590,7 +662,7 @@ struct host_session {
 	int32 potion_success_counter, disguise, guildspy, partyspy, clanspy, fontcolor;
 	int32 killerrid, killedrid, killedgid, friend_req;
 	int32 setlook_head_top, setlook_head_mid, setlook_head_bottom, setlook_robe;
-	int32 previous_map, instance_id, bg_id;
+	int32 previous_map, instance_id;
 	int64 canuseitem, cantalk, canskill, cansendmail;
 	time_t expiration_time;
 	char fakename[NAME_LENGTH];
@@ -1090,6 +1162,8 @@ int32 host_may_leave(map_session_data* sd, int32 mapindex) {
 			}
 		}
 	}
+	if (sd->bg_id && !map_getmapflag(map_mapindex2mapid(mapindex), MF_BATTLEGROUND))
+		host_bg_leave(sd, false, true, false);
 	if (battle_config.loose_ap_on_map && mapdata_flag_vs(map_getmapdata(mapindex)))
 		status_percent_damage(nullptr, sd, 0, 0, 100, 0);
 	return SETPOS_OK;
@@ -1113,6 +1187,7 @@ void host_leave(map_session_data* sd, bool quits) {
 		pet_lootitem_drop(*sd->pd, sd);
 	if (sd->clan != nullptr)
 		host_clan_out(sd, quits ? -2 : 0);
+	host_bg_out(sd);
 	if (quits) {
 		host_tell_friends(sd, false);
 		if (sd->ed)
@@ -1596,6 +1671,12 @@ void host_learn_instance(int32 id) {
 	idata->keep_limit = numbers[3];
 	idata->idle_limit = numbers[4];
 }
+// Right after a member changed the map, the map may not have heard about their
+// party or guild yet.
+static int32 host_is_member(map_session_data* sd, va_list ap) {
+	int32 mode = va_arg(ap, int32), owner = va_arg(ap, int32);
+	return (mode == IM_PARTY ? sd->status.party_id : sd->status.guild_id) == owner;
+}
 // The errors are those of the original, which makes the maps itself.
 int32 instance_create(int32 owner_id, const char* name, e_instance_mode mode) {
 	std::shared_ptr<s_instance_db> db = instance_search_db_name(name);
@@ -1603,8 +1684,8 @@ int32 instance_create(int32 owner_id, const char* name, e_instance_mode mode) {
 		ShowError("instance_create: Unknown instance %s creation was attempted.\n", name);
 		return -1;
 	}
-	if ((mode == IM_CHAR && map_charid2sd(owner_id) == nullptr) || (mode == IM_PARTY && party_search(owner_id) == nullptr)
-		|| (mode == IM_GUILD && guild_search(owner_id) == nullptr) || (mode == IM_CLAN && clan_search(owner_id) == nullptr))
+	if ((mode == IM_CHAR && map_charid2sd(owner_id) == nullptr) || (mode == IM_PARTY && party_search(owner_id) == nullptr && (owner_id <= 0 || map_foreachpc(host_is_member, mode, owner_id) == 0))
+		|| (mode == IM_GUILD && guild_search(owner_id) == nullptr && (owner_id <= 0 || map_foreachpc(host_is_member, mode, owner_id) == 0)) || (mode == IM_CLAN && clan_search(owner_id) == nullptr))
 		return -2;
 	int32 id = host_make_instance(db.get(), mode, owner_id);
 	if (id > 0) {
@@ -1689,6 +1770,15 @@ int32 guild_recv_info(const struct mmo_guild& sg) {
 	if (!known)
 		host_find_instance(IM_GUILD, sg.guild_id);
 	return result;
+}
+// Nobody is expelled while they are in a castle, on whichever map.
+bool guild_expulsion(map_session_data& sd, int32 guild_id, uint32 account_id, uint32 char_id, const char* mes) {
+	if (map_id2sd(account_id) == nullptr) {
+		int32 m = host_ask("where", account_id, char_id, "");
+		if (m > 0 && mapdata_flag_gvg2(map_getmapdata(m)))
+			return false;
+	}
+	return original_guild_expulsion(sd, guild_id, account_id, char_id, mes);
 }
 // A party or guild that was not known here may have an instance.
 void host_find_instance(int32 mode, int32 owner) {
@@ -2317,14 +2407,30 @@ void host_called(int32 guild_id, int32 mapindex, int32 place, int32 closed, cons
 void host_second(int32 count) {
 	party_send_xy_timer(0, gettick(), 0, 0);
 	guild_send_xy_timer(0, gettick(), 0, 0);
+	host_bg_second();
 	if (count % 10 == 0)
 		guild_payexp_timer(0, gettick(), 0, 0);
+}
+// Walls have names, and all maps know which there are.
+bool map_iwall_exist(const char* wall_name) { return strdb_exists(iwall_db, wall_name) || host_ask("wall", 0, 0, wall_name) != 0; }
+bool map_iwall_set(int16 m, int16 x, int16 y, int32 size, int8 dir, bool shootable, const char* wall_name) {
+	if (!original_map_iwall_set(m, x, y, size, dir, shootable, wall_name))
+		return false;
+	host_ask("wall", 1, 0, wall_name);
+	return true;
+}
+bool map_iwall_remove(const char* wall_name) {
+	// The name is part of what ends here.
+	std::string name = wall_name;
+	if (!original_map_iwall_remove(wall_name))
+		return false;
+	host_ask("wall", 2, 0, name.c_str());
+	return true;
 }
 uint32 MakeDWord(uint16 low, uint16 high) { return low | (high << 16); }
 uint16 GetWord(uint32 value, int32 index) { return index == 0 ? value & 0xffff : value >> 16; }
 bool direction_opposite(enum directions direction) { return (direction + 4) % 8; }
 const char* mapindex_getmapname(const char* name, char* out) { return name; }
-int32 bg_team_get_id(block_list* bl) { return 0; }
 bool npc_is_hidden_dynamicnpc(npc_data& nd, map_session_data& sd) { return false; }
 uint32 clif_cryptKey[3];
 npc_data fake_npc;

@@ -213,7 +213,8 @@ impl Map {
     /// Runs a script until it ends or waits.
     pub(crate) fn run_script(&mut self, player: Option<u32>, running: Running, now: u64) {
         let Running { mut thread, npc, dialogue, .. } = running;
-        let mut host = ScriptHost { map: self, now, player, npc: npc.clone(), wait: Wait::Nothing, dialogue, hops: 0 };
+        let waits = !self.hurried;
+        let mut host = ScriptHost { dialogue, waits, ..ScriptHost::new(self, now, player, npc.clone()) };
         let result = thread.run(&mut host);
         let ScriptHost { player, wait, dialogue, .. } = host;
         let mut running = Running { thread, npc, wait, dialogue, limit: None };
@@ -277,7 +278,7 @@ impl Map {
         match std::mem::replace(&mut running.wait, Wait::Nothing) {
             Wait::Rows { question, .. } => {
                 let (npc, dialogue) = (running.npc.clone(), running.dialogue);
-                let mut host = ScriptHost { map: self, now, player, npc, wait: Wait::Nothing, dialogue, hops: 0 };
+                let mut host = ScriptHost { dialogue, ..ScriptHost::new(self, now, player, npc) };
                 crate::waiting::hand_over(&mut host, &mut running.thread, question);
             }
             _ => running.thread.resume(Value::Int(0)),
@@ -393,8 +394,7 @@ impl Map {
         now: u64,
     ) {
         let npc = running.npc.clone();
-        let mut host =
-            ScriptHost { map: self, now, player: Some(id), npc, wait: Wait::Nothing, dialogue: true, hops: 0 };
+        let mut host = ScriptHost { dialogue: true, ..ScriptHost::new(self, now, Some(id), npc) };
         if let Err(e) = running.thread.write(&mut host, var, value) {
             warn!("input: {e}");
             return;
@@ -494,6 +494,7 @@ impl Map {
             return;
         }
         self.clock = now;
+        self.hurried = true;
         self.after(Hook::AfterLogout, &[id], "");
         for (npc, label) in game.npcs.listeners("OnPCLogoutEvent") {
             if let Some(player) = self.players.get_mut(&id) {
@@ -503,10 +504,50 @@ impl Map {
                 self.run_script(Some(id), Running::new(program, label, npc.clone()), now);
             }
         }
+        self.quit_battle(id, now);
+        self.hurried = false;
         // The player is leaving, so warps and the like no longer matter.
         self.effects.retain(
             |e| !matches!(e, Effect::Warp { account_id, .. } | Effect::Leave { account_id, .. } if *account_id == id),
         );
+    }
+
+    /// Runs an event at once, as `donpcevent` does. What it does is done when
+    /// the calling script goes on. Two that call each other end in the queue.
+    pub(crate) fn run_event(&mut self, event: Event, now: u64) {
+        const DEEPEST: u8 = 8;
+        if self.nested >= DEEPEST {
+            return self.events.push_back(event);
+        }
+        let Some(program) = event.npc.program().cloned() else { return };
+        self.nested += 1;
+        self.run_script(None, Running::new(program, event.label, event.npc), now);
+        self.nested -= 1;
+    }
+
+    /// Somebody who quits in the middle of a battleground leaves the team, and
+    /// comes back where the way there began.
+    fn quit_battle(&mut self, id: u32, now: u64) {
+        let is_in = self.exits.as_ref().is_some_and(|e| e.battlegrounds.knows(id));
+        let Some(player) = self.players.get_mut(&id).filter(|_| is_in) else { return };
+        player.script = None;
+        player.events.clear();
+        let before = self.effects.len();
+        self.unit_rule("host_bg_quit", id, &[]);
+        let way = self.effects.iter().skip(before).find_map(|e| match e {
+            Effect::Warp { account_id, map, pos } if *account_id == id => Some((map.clone(), *pos)),
+            _ => None,
+        });
+        let Some(player) = self.players.get_mut(&id) else { return };
+        player.returns = way;
+        for event in std::mem::take(&mut player.events) {
+            if let Some(program) = event.npc.program().cloned() {
+                self.run_script(Some(id), Running::new(program, event.label, event.npc), now);
+            }
+            if let Some(player) = self.players.get_mut(&id) {
+                player.script = None;
+            }
+        }
     }
 
     /// Continues scripts whose time has come and starts queued events.

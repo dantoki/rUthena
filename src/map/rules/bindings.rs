@@ -9,7 +9,7 @@ use tracing::warn;
 
 use crate::map::Map;
 use crate::script::ScriptHost;
-use crate::talk::{Event, Running, Wait};
+use crate::talk::{Event, Running};
 
 #[derive(Debug, Clone)]
 struct Binding {
@@ -95,8 +95,7 @@ impl Map {
         let mut running = Running::new(program, label, npc.clone());
         let words: Vec<_> = words.split(' ').filter(|w| !w.is_empty()).collect();
         let now = self.clock;
-        let mut host =
-            ScriptHost { map: self, now, player: Some(id), npc, wait: Wait::Nothing, dialogue: false, hops: 0 };
+        let mut host = ScriptHost::new(self, now, Some(id), npc);
         let text = |t: &str| rusthena_script::Value::text(t);
         let count = rusthena_script::Value::Int(words.len() as i64);
         let mut all = vec![(".@atcmd_command$", 0, text(command)), (".@atcmd_numparameters", 0, count)];

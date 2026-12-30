@@ -150,6 +150,8 @@ pub fn replaced() -> BTreeMap<String, &'static str> {
     let own = [
         ("shared.hpp", include_str!("shared.hpp")),
         ("host.hpp", include_str!("host.hpp")),
+        ("commands.hpp", include_str!("commands.hpp")),
+        ("battleground.hpp", include_str!("battleground.hpp")),
         ("hub.hpp", include_str!("hub.hpp")),
     ];
     let own = own.into_iter().flat_map(|(file, text)| {

@@ -13,6 +13,7 @@ use rusthena_protocol::server::Vanish;
 use rusthena_protocol::{Bytes, Pos};
 
 use super::Message;
+use super::command::Online;
 use super::realm::{Database, Packet, Realm};
 use super::tests::{Scene, game, is_ours, on_map_thread};
 use crate::cells::{Cells, load_caches};
@@ -41,8 +42,9 @@ const APPROVAL: u16 = 10_000;
 const ORACLE: &str = "prontera,150,150,4\tscript\tOracle\t100,{\n end;\nOnWhisperGlobal:\n dispbottom @whispervar0$ + \" and \" + @whispervar1$;\n end;\n}\n";
 
 /// A game with the scripts of these maps, and what is on each.
-struct Land {
-    game: Arc<Game>,
+pub(super) struct Land {
+    names: Vec<&'static str>,
+    pub(super) game: Arc<Game>,
     cells: HashMap<String, Arc<Cells>>,
     setups: HashMap<String, Setup>,
 }
@@ -53,36 +55,40 @@ fn land(ruleset: Ruleset) -> MutexGuard<'static, Option<Land>> {
     static PRE: LazyLock<Mutex<Option<Land>>> = LazyLock::new(Default::default);
     let place = if ruleset == Ruleset::Renewal { &RE } else { &PRE };
     let mut place = place.lock().unwrap_or_else(PoisonError::into_inner);
-    place.get_or_insert_with(|| {
-        let upstream = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let mut data = GameData::load(&Source::new(ruleset, &upstream)).unwrap();
-        let (oracle, errors) = rusthena_script::file::parse("oracle", ORACLE, &data.names);
-        assert!(errors.is_empty(), "{errors:?}");
-        Arc::get_mut(&mut data.npcs).unwrap().entries.extend(oracle);
-        let mut cells = load_caches(&Source::new(ruleset, &upstream).map_caches()).unwrap();
-        let mut cells: HashMap<_, _> =
-            NAMES.iter().map(|n| ((*n).to_owned(), Arc::new(cells.remove(*n).unwrap()))).collect();
-        cells.insert(NOWHERE.to_owned(), Arc::new(Cells::new(0, 0, vec![]).unwrap()));
-        let (npcs, setups) = Npcs::build(&data, crate::npc::FIRST_ID, |map| NAMES.contains(&map));
-        let maps = NAMES.map(|name| (name.to_owned(), MapInfo::new(0)));
-        let mut land = Game::new(data, Rates::default(), npcs, HashMap::from(maps), Default::default());
-        land.rules = game(ruleset).rules.clone();
-        Land { game: Arc::new(land), cells, setups }
-    });
+    place.get_or_insert_with(|| Land::of(ruleset, &NAMES, ORACLE));
     place
 }
 
 impl Land {
+    /// These maps, with a script of our own besides those of rAthena.
+    pub(super) fn of(ruleset: Ruleset, names: &[&'static str], own: &str) -> Self {
+        let upstream = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut data = GameData::load(&Source::new(ruleset, &upstream)).unwrap();
+        let (own, errors) = rusthena_script::file::parse("own", own, &data.names);
+        assert!(errors.is_empty(), "{errors:?}");
+        Arc::get_mut(&mut data.npcs).unwrap().entries.extend(own);
+        let mut cells = load_caches(&Source::new(ruleset, &upstream).map_caches()).unwrap();
+        let mut cells: HashMap<_, _> =
+            names.iter().map(|n| ((*n).to_owned(), Arc::new(cells.remove(*n).unwrap()))).collect();
+        cells.insert(NOWHERE.to_owned(), Arc::new(Cells::new(0, 0, vec![]).unwrap()));
+        let (npcs, setups) = Npcs::build(&data, crate::npc::FIRST_ID, |map| names.contains(&map));
+        let maps: Vec<_> = names.iter().map(|name| ((*name).to_owned(), MapInfo::new(0))).collect();
+        let mut land = Game::new(data, Rates::default(), npcs, maps.into_iter().collect(), Default::default());
+        land.rules = game(ruleset).rules.clone();
+        Self { names: names.to_vec(), game: Arc::new(land), cells, setups }
+    }
+
     /// A server that finds this database and has just started.
-    fn open(&mut self, database: Database) -> Realm {
+    pub(super) fn open(&mut self, database: Database) -> Realm {
         let game = Arc::get_mut(&mut self.game).expect("the last server has ended");
         let common = Arc::get_mut(&mut game.common).expect("only this game uses it");
         common.maps.values_mut().for_each(|m| *m = MapInfo::new(0));
+        self.game.flags.begin(self.setups.iter().map(|(map, setup)| (map.clone(), setup.flags.clone())));
         let scene = |name: &str| {
             let setup = self.setups.get(name).cloned().unwrap_or_default();
             Scene::of(Map::new(name.into(), self.cells[name].clone(), self.game.clone(), setup))
         };
-        let mut realm = Realm::with(NAMES.into_iter().chain([NOWHERE]).map(scene).collect(), database);
+        let mut realm = Realm::with(self.names.iter().copied().chain([NOWHERE]).map(scene).collect(), database);
         for label in ["OnInit", "OnInterIfInit", "OnInterIfInitOnce", "OnAgitInit"] {
             realm.event_all(label);
             realm.settle();
@@ -102,7 +108,7 @@ fn long(packet: &[u8], at: usize) -> u32 {
 
 impl Realm {
     /// Runs these lines as if an NPC did.
-    fn run(&mut self, id: u32, text: &str) {
+    pub(super) fn run(&mut self, id: u32, text: &str) {
         let scene = self.scene_of(id);
         let scene = &mut self.scenes[scene];
         let game = scene.map.game.clone();
@@ -112,14 +118,14 @@ impl Realm {
         self.settle();
     }
 
-    fn sound(&self) {
+    pub(super) fn sound(&self) {
         let problems = self.scenes[0].map.game.problems();
         let bad: Vec<_> = problems.iter().filter(|(p, _)| is_ours(p)).collect();
         assert!(bad.is_empty() && self.hub.problems.is_empty(), "{bad:#?} {:#?}", self.hub.problems);
     }
 
     /// The packets with this command since the last look.
-    fn heard(&mut self, id: u32, wanted: u16) -> Vec<Bytes> {
+    pub(super) fn heard(&mut self, id: u32, wanted: u16) -> Vec<Bytes> {
         self.screen(id).into_iter().filter(|p| command(p) == wanted).collect()
     }
 
@@ -216,13 +222,15 @@ impl Realm {
         self.send(leader, Packet::new(0x0165).l(leader + 1000).text(name, 24));
         let guild = self.saved(leader).character.guild;
         assert_ne!(guild, 0, "{}", self.story(leader));
-        for id in &ids[1..] {
-            self.send(leader, Packet::new(0x0168).l(*id).l(leader).l(leader + 1000));
-            self.send(*id, Packet::new(0x016b).l(guild).l(1));
-            let story = self.story(*id);
-            assert_eq!(self.saved(*id).character.guild, guild, "{story}");
-        }
+        ids[1..].iter().for_each(|id| self.join_guild(guild, leader, *id));
         guild
+    }
+
+    fn join_guild(&mut self, guild: u32, leader: u32, id: u32) {
+        self.send(leader, Packet::new(0x0168).l(id).l(leader).l(leader + 1000));
+        self.send(id, Packet::new(0x016b).l(guild).l(1));
+        let story = self.story(id);
+        assert_eq!(self.saved(id).character.guild, guild, "{story}");
     }
 
     /// Gives a guild levels, and spends the points on these skills.
@@ -381,6 +389,22 @@ fn lords(ruleset: Ruleset) {
     r.sound();
     let changed = r.heard(4, 0x0b47);
     assert!(changed.iter().any(|p| [2, 6, 10].map(|at| long(p, at)) == [knights, 8, flag]), "{changed:?}");
+
+    // Nobody is expelled from a guild while they are in its castle.
+    let game = r.scenes[0].map.game.clone();
+    for map in [CASTLE, FIELD] {
+        r.go(2, map, Pos::new(112, 179));
+        r.wait(200);
+        let online = Online { map: NAMES[map].into(), character: 1002, name: "Player2".into() };
+        game.note_online(2, Some(online));
+        r.send(1, Packet::new(0x015b).l(knights).l(2).l(1002).text("Out", 40));
+        assert_eq!(r.saved(2).character.guild, if map == CASTLE { knights } else { 0 });
+        game.note_online(2, None);
+    }
+    drop(game);
+    r.go(2, TOWN, Pos::new(52, 50));
+    r.wait(200);
+    r.join_guild(knights, 1, 2);
 
     // The steward serves the leader only. No monster may cut the talks short.
     r.clear(&[]);

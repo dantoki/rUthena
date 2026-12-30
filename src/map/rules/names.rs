@@ -202,6 +202,9 @@ natives! {
     InstanceOfNpc: "host_instance_of_npc",
     /// Tells all maps what changed about a castle.
     TellCastle: "host_tell_castle",
+    /// The teams and the queue of battlegrounds; see `Map::battle`.
+    Battle: "host_bg",
+    BattleLook: "host_bg_look",
     ShowEmblem: "clif_guild_emblem_area",
     /// Whether an NPC listens to whispers.
     ListensNpc: "host_npc_listens",

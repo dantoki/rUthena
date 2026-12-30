@@ -23,7 +23,7 @@ fn pre_renewal() {
     assert_eq!(data.jobs.size_rate(1, 2), 50, "daggers against large targets");
     assert_eq!((data.jobs.status_points(1), data.jobs.status_points(2)), (48, 51));
     assert_eq!(data.jobs.exp_rate(16), 100);
-    assert_eq!(data.npcs.errors, 1);
+    assert_eq!(data.npcs.errors, 0);
 }
 
 #[test]
@@ -44,7 +44,7 @@ fn renewal() {
     assert_eq!(broken, [], "item scripts that do not compile");
     let spawns = data.npcs.entries.iter().filter(|e| matches!(e, Entry::Monster { .. })).count();
     assert!(spawns > 3_500);
-    assert_eq!(data.npcs.errors, 3);
+    assert_eq!(data.npcs.errors, 0);
 }
 
 #[test]
@@ -56,7 +56,7 @@ fn plugins_add_to_tables_and_scripts() {
     let poring = data.mobs.get(1002).unwrap();
     assert_eq!((poring.name.as_str(), poring.hp, poring.drops.len()), ("Poring", 50, 9));
     assert_eq!((poring.drops[8].item.as_str(), poring.drops[8].rate), ("Red_Potion", 500));
-    assert_eq!(data.npcs.errors, 1, "the same as without it");
+    assert_eq!(data.npcs.errors, 0);
     let lou = |e: &&Entry| matches!(e, Entry::Script { name, .. } if name.starts_with("Lucky Lou"));
     assert_eq!(data.npcs.entries.iter().filter(lou).count(), 1);
 }

@@ -30,6 +30,7 @@ use crate::plugins::Instances;
 use crate::rules::command::{BY_PLAYER, Master, Visit};
 use crate::rules::{Engine, Group};
 use crate::talk::{Event, Running, Standing, Wait};
+use crate::waiting::{Address, Reply};
 use crate::worker::LeaveReason;
 
 /// Players see this many cells in each direction.
@@ -84,11 +85,9 @@ pub enum Effect {
     /// Sends an `@command` to the map of the one it is about.
     Visit(Visit),
     /// A script on this map asks the database.
-    Ask {
-        map: String,
-        ticket: u32,
-        text: String,
-    },
+    Ask(Address, String),
+    /// Something on this map has an answer for a script on another one.
+    Answer(Address, Reply),
     /// Scripts changed items or monsters.
     ChangeTables,
     /// Runs an `@command` on all maps and adds up the answers.
@@ -249,6 +248,10 @@ pub struct Map {
     pub effects: Vec<Effect>,
     /// The player on another map that a script command was about.
     pub(crate) elsewhere: Option<u32>,
+    /// The player leaves, so scripts cannot wait for anything.
+    pub(crate) hurried: bool,
+    /// How many events run inside each other.
+    pub(crate) nested: u8,
     pub(crate) exits: Option<Arc<crate::worker::Exits>>,
     /// Which side is tried first when someone has to make room.
     east_first: bool,
@@ -307,6 +310,8 @@ impl Map {
             timers: HashSet::default(),
             effects: Vec::new(),
             elsewhere: None,
+            hurried: false,
+            nested: 0,
             exits: None,
             east_first: false,
         };
@@ -408,8 +413,14 @@ impl Map {
         player.walk = None;
         player.loaded = false;
         if how == Vanish::LoggedOut {
+            if let Some(exits) = &self.exits {
+                exits.battlegrounds.forget(id);
+            }
             self.dismiss_guides_of(player.saved.character.id);
             self.choose_return(&mut player.saved);
+            if let Some((map, pos)) = player.returns.take() {
+                (player.saved.character.map, player.saved.pos) = (map, pos);
+            }
         }
         self.count_players();
         Some(player)

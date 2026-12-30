@@ -5,7 +5,7 @@ use rusthena_plugins::Hook;
 use rusthena_protocol::Pos;
 use rusthena_protocol::{play, server};
 
-use crate::map::{Effect, Floor, Map, step_time};
+use crate::map::{Effect, Floor, Map, Order, step_time};
 use crate::path::PathFinder;
 use crate::pc::{Player, Walk};
 use crate::talk::{Event, Running};
@@ -170,6 +170,10 @@ impl Map {
         let event = Event { npc: npc.clone(), label };
         match player.filter(|id| self.players.contains_key(id)) {
             Some(id) => self.player_event(id, event),
+            None if npc.map != self.name && self.game.has_map(&npc.map) => {
+                let order = Order::Event { npc: npc.id, label };
+                self.effects.push(Effect::Order { map: npc.map.clone(), order });
+            }
             None => self.events.push_back(event),
         }
     }

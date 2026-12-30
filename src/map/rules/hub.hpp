@@ -45,7 +45,6 @@ int32 inter_log(const char* fmt, ...) { return 0; }
 int32 mapif_parse_accinfo(int32 fd) { return 0; }
 int32 mapif_parse_Registry(int32 fd) { return 0; }
 int32 mapif_parse_RegistryRequest(int32 fd) { return 0; }
-int32 inter_auction_parse_frommap(int32 fd) { return 0; }
 int32 inter_quest_parse_frommap(int32 fd) { return 0; }
 bool mapif_parse_itembound_retrieve(int32 fd) { return true; }
 
@@ -745,6 +744,89 @@ void mapif_parse_Mail_receiver_check(int32 fd) {
 	person_get(person_find(name), &person);
 	mapif_Mail_receiver_send(fd, RFIFOL(fd, 2), person.char_id, person.class_, person.level, person.name);
 }
+
+// Auctions. Each is a record, and `run` in hub.rs has us look for those whose
+// time is over. What a map took for an auction or a bid that comes to nothing
+// goes back like the contents of a letter: what the player cannot take, or all
+// of it if they are not there any more, comes by letter.
+int32 host_returns = 0;
+void host_give_back(int32 fd, uint32 char_id, int32 result, int32 zeny, struct item* item) {
+	struct host_taken back;
+	back.mail_id = --host_returns;
+	back.char_id = char_id;
+	back.zeny = zeny;
+	int32 size = 20 + sizeof(struct item);
+	WFIFOHEAD(fd, size);
+	memset(WFIFOP(fd, 0), 0, size);
+	WFIFOW(fd, 0) = 0x3f0b;
+	WFIFOW(fd, 2) = size;
+	WFIFOL(fd, 4) = char_id;
+	WFIFOL(fd, 8) = back.mail_id;
+	WFIFOL(fd, 12) = zeny;
+	WFIFOL(fd, 16) = result;
+	if (item != nullptr) {
+		memcpy(WFIFOP(fd, 20), item, sizeof(struct item));
+		back.items.push_back(*item);
+	}
+	host_on_the_way.push_back(back);
+	WFIFOSET(fd, size);
+}
+void auction_save(std::shared_ptr<struct auction_data> auction) {
+	if (auction)
+		record_save("auction", auction->auction_id, auction.get());
+}
+uint32 auction_create(std::shared_ptr<struct auction_data> auction) {
+	auction->timestamp = time(nullptr) + auction->hours * 3600;
+	auction->item.amount = 1;
+	auction->item.identify = 1;
+	auction->item.expire_time = 0;
+	auction->auction_end_timer = INVALID_TIMER;
+	auction->auction_id = record_new("auction");
+	auction_db[auction->auction_id] = auction;
+	auction_save(auction);
+	return auction->auction_id;
+}
+void auction_delete(std::shared_ptr<struct auction_data> auction) {
+	uint32 auction_id = auction->auction_id;
+	record_delete("auction", auction_id);
+	auction_db.erase(auction_id);
+}
+void inter_auctions_fromsql() {
+	std::vector<int32> ids;
+	record_list("auction", ids);
+	for (int32 id : ids) {
+		std::shared_ptr<struct auction_data> auction = std::make_shared<struct auction_data>();
+		if (record_load("auction", id, auction.get()))
+			auction_db[id] = auction;
+	}
+}
+void host_auctions_end() {
+	std::vector<uint32> over;
+	time_t now = time(nullptr);
+	for (const auto& pair : auction_db) {
+		if (pair.second->timestamp <= now)
+			over.push_back(pair.first);
+	}
+	for (uint32 id : over)
+		auction_end_timer(INVALID_TIMER, 0, id, 0);
+}
+void mapif_Auction_register(int32 fd, struct auction_data* auction) {
+	if (auction->auction_id == 0) {
+		// The map notes the fee here, see intif_Auction_register in host.hpp.
+		host_give_back(fd, auction->seller_id, 4, auction->timestamp, &auction->item);
+		return;
+	}
+	int32 len = sizeof(struct auction_data) + 4;
+	WFIFOHEAD(fd, len);
+	WFIFOW(fd, 0) = 0x3851;
+	WFIFOW(fd, 2) = len;
+	memcpy(WFIFOP(fd, 4), auction, sizeof(struct auction_data));
+	WFIFOSET(fd, len);
+}
+void mapif_Auction_bid(int32 fd, uint32 char_id, int32 bid, unsigned char result) {
+	host_give_back(fd, char_id, result, bid, nullptr);
+}
+
 // Returns old letters to their senders, and removes what came back.
 void host_old_letters() {
 	std::vector<int32> ids;
@@ -906,6 +988,7 @@ void host_start() {
 	inter_clan_init();
 	inter_pet_sql_init();
 	record_load("fame", 1, &host_famous);
+	inter_auctions_fromsql();
 }
 void host_packet(int32 fd) {
 	switch (RFIFOW(fd, 0)) {

@@ -518,6 +518,20 @@ impl Map {
                 self.game.night.store(a != 0, Ordering::Relaxed);
                 0
             }
+            "wall" => {
+                let mut walls = self.game.walls.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                match a {
+                    1 => drop(walls.insert(words, self.name.clone())),
+                    2 => drop(walls.remove(&words)),
+                    _ => return walls.contains_key(&words).into(),
+                }
+                0
+            }
+            // The number of the map a character is on.
+            "where" => {
+                let online = self.game.online(id).filter(|o| i64::from(o.character) == b);
+                online.and_then(|o| self.game.map_number(&o.map)).unwrap_or(0).into()
+            }
             "elsewhere" => self.game.online(id).is_some_and(|o| o.map != self.name).into(),
             "follow" => {
                 self.go_after(id, b as u32);

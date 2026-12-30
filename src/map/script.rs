@@ -250,6 +250,16 @@ pub(crate) struct ScriptHost<'a> {
     pub dialogue: bool,
     /// How often the command has been sent on from map to map.
     pub hops: u8,
+    /// Whether the script can stop here and go on later.
+    pub waits: bool,
+    /// Who waits for what this command gives.
+    pub reply: Option<crate::waiting::Address>,
+}
+
+impl<'a> ScriptHost<'a> {
+    pub fn new(map: &'a mut Map, now: u64, player: Option<u32>, npc: Arc<Npc>) -> Self {
+        Self { map, now, player, npc, wait: Wait::Nothing, dialogue: false, hops: 0, waits: false, reply: None }
+    }
 }
 
 const BC_MAP: i64 = 1;
@@ -365,16 +375,16 @@ impl Host for ScriptHost<'_> {
             }
             if self.map.has_rule_command(name) {
                 if let Some(goal) = self.other_map(thread, name, &args.0)
-                    && self.send_on(thread, name, &args.0, goal)?
+                    && let Some(flow) = self.run_elsewhere(thread, name, &args.0, goal)?
                 {
-                    return Ok(Flow::Value(Value::Int(1)));
+                    return Ok(flow);
                 }
                 let result = self.rule_command(thread, name, &args);
                 self.repeat(thread, name, &args.0)?;
                 return match self.map.elsewhere.take() {
                     Some(id) => {
-                        let sent = self.send_on(thread, name, &args.0, Goal::Player(id))?;
-                        Ok(Flow::Value(Value::Int(sent.into())))
+                        let flow = self.run_elsewhere(thread, name, &args.0, Goal::Player(id))?;
+                        Ok(flow.unwrap_or(Flow::Value(Value::Int(0))))
                     }
                     None => result,
                 };
@@ -384,8 +394,8 @@ impl Host for ScriptHost<'_> {
         let (kind, line) = (*kind, thread.line());
         let result = self.run(kind, thread, &args);
         if let Some(id) = self.map.elsewhere.take() {
-            self.send_on(thread, name, &args.0, Goal::Player(id))?;
-            return Ok(Flow::Value(Value::Int(0)));
+            let flow = self.run_elsewhere(thread, name, &args.0, Goal::Player(id))?;
+            return Ok(flow.unwrap_or(Flow::Value(Value::Int(0))));
         }
         match result {
             // The rules may know what to do without it.
@@ -941,6 +951,8 @@ impl ScriptHost<'_> {
                         3 => id.into(),
                         _ => 0,
                     }),
+                    // Only the player's own map knows these.
+                    Err(e) if matches!(what, 1 | 2) => return Err(e),
                     Err(_) => {
                         let id = self.map.elsewhere.take();
                         let other = id.and_then(|id| Some((id, game.online(id)?.character)));
@@ -1573,8 +1585,14 @@ impl ScriptHost<'_> {
                 if kind == doevent {
                     let id = self.id()?;
                     self.map.player_event(id, Event { npc: npc.clone(), label });
-                } else {
+                } else if npc.map != self.map.name && game.has_map(&npc.map) {
+                    let goal = Goal::Map(npc.map.clone());
+                    if let Some(flow) = self.run_elsewhere(t, Symbol::new("donpcevent"), &args.0, goal)? {
+                        return Ok(flow);
+                    }
                     self.order(npc.map.clone(), Order::Event { npc: npc.id, label });
+                } else {
+                    self.map.run_event(Event { npc: npc.clone(), label }, self.now);
                 }
                 Value::Int(1)
             }
@@ -1641,8 +1659,8 @@ impl ScriptHost<'_> {
                 let text = t.text(self, args, 0)?.to_string();
                 let vars = (1..args.len()).map(|n| args.var(n)).collect::<Result<Vec<_>, _>>()?;
                 let ticket = game.new_id();
-                self.map.effects.push(Effect::Ask { map: self.map.name.clone(), ticket, text });
-                let question = Question { ticket, vars, rows: None };
+                self.map.effects.push(Effect::Ask(self.address(ticket), text));
+                let question = Question { ticket, vars, said: None, otherwise: -1 };
                 self.wait = Wait::Rows { due: now + PATIENCE, question };
                 return Ok(Flow::Wait);
             }
