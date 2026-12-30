@@ -1712,6 +1712,26 @@ int32 instance_create(int32 owner_id, const char* name, e_instance_mode mode) {
 	}
 	return id;
 }
+e_instance_enter original_instance_enter(map_session_data* sd, int32 instance_id, const char* name, int16 x, int16 y);
+e_instance_enter instance_enter(map_session_data* sd, int32 instance_id, const char* name, int16 x, int16 y) {
+	std::shared_ptr<s_instance_db> db = instance_search_db_name(name);
+	std::shared_ptr<s_instance_data> idata = util::umap_find(instances, instance_id);
+	bool early = idata != nullptr && idata->owner_id > 0
+		&& ((idata->mode == IM_PARTY && sd->status.party_id == idata->owner_id && party_search(idata->owner_id) == nullptr)
+			|| (idata->mode == IM_GUILD && sd->status.guild_id == idata->owner_id && guild_search(idata->owner_id) == nullptr));
+	if (!early || db == nullptr)
+		return original_instance_enter(sd, instance_id, name, x, y);
+	if (idata->state != INSTANCE_BUSY || idata->id != db->id)
+		return IE_OTHER;
+	int16 m = instance_mapid(db->enter.map, instance_id);
+	if (m < 0)
+		return IE_OTHER;
+	if (x < 0 || y < 0) {
+		x = db->enter.x;
+		y = db->enter.y;
+	}
+	return pc_setpos(sd, map_id2index(m), x, y, CLR_OUTSIGHT) ? IE_OTHER : IE_OK;
+}
 bool instance_destroy(int32 instance_id) {
 	if (!host_end_instance(instance_id))
 		return false;

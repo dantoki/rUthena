@@ -159,7 +159,8 @@ pub(super) const INSIDE: [&str; 3] = ["packets_struct.hpp", "clif_packetdb.hpp",
 pub(super) const CLIENT: i64 = 20250716;
 
 /// Functions that ours in host.hpp wrap; there they are called `original_*`.
-const WRAPPED: [(&str, &[&str]); 15] = [
+const WRAPPED: [(&str, &[&str]); 16] = [
+    ("instance", &["instance_enter("]),
     ("unit", &["unit_warp("]),
     ("vending", &["vending_openvending(", "vending_closevending(", "vending_purchasereq("]),
     ("buyingstore", &["buyingstore_create(", "buyingstore_close(", "buyingstore_trade("]),
