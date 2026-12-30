@@ -1672,6 +1672,13 @@ impl Map {
         };
         let before = emblems(self);
         self.with_rules(|map| {
+            // Whoever just came must be known before: in the middle of a new
+            // guild, the rules would not find them among its members yet, and
+            // take the guild from them.
+            let new = map.players.keys().filter(|id| !map.engine.units.contains_key(id));
+            for id in new.copied().collect::<Vec<_>>() {
+                map.unit(id);
+            }
             map.fill_packet(packet);
             map.engine.from_hub = true;
             map.rule("host_hub", &mut []);

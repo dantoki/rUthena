@@ -147,6 +147,10 @@ impl Scene {
             ("sc", &["opt1", "opt2", "option"]),
             ("state", &["dead_sit", "block_action", "skillonly", "vending", "buyingstore"]),
         ] {
+            // Monsters have a state of another kind.
+            if part == "state" && self.map.monsters.contains_key(&id) {
+                continue;
+            }
             let Some(place) = self.map.part(unit, part) else { continue };
             for name in names {
                 found += &format!(" {name}={}", self.map.int(place, name));

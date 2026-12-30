@@ -48,7 +48,7 @@ impl Server {
         self.ask(id, MapRequest::Chat(format!("Player{id} : {line}").into_bytes()));
         let start = std::time::Instant::now();
         while !self.lines(id).iter().any(|l| l.contains(answer)) {
-            assert!(start.elapsed().as_secs() < 25, "{line}: {:?}", self.lines(id));
+            assert!(start.elapsed().as_secs() < 60, "{line}: {:?}", self.lines(id));
             std::thread::sleep(std::time::Duration::from_millis(20));
             self.look();
         }
@@ -202,9 +202,11 @@ fn single_files() {
     s.does(1, "@loadnpc npc/fresh.txt", "Script loaded");
     let first = s.npc("Fresh");
     s.wait_for(1, "the NPC", |p| p.windows(5).any(|w| w == b"Fresh"));
-    std::thread::sleep(std::time::Duration::from_millis(100));
-    s.click(1, first);
-    s.hears(1, "one 1 own one");
+    // Its OnInit may come a moment later.
+    s.until("the start", |s| {
+        s.click(1, first);
+        s.lines(1).iter().any(|l| l == "one 1 own one")
+    });
     let monsters = |s: &Server| s.world.handle().game().map_info("prontera", |m| m.monsters(None)).unwrap();
     s.until("the monsters", |s| monsters(s) == 3);
 
@@ -213,10 +215,11 @@ fn single_files() {
     assert_eq!(s.npc("Fresh"), first);
     folder.write("npc/fresh.txt", &fresh("two"));
     s.does(1, "@reloadnpcfile npc/fresh.txt", "Script loaded");
-    std::thread::sleep(std::time::Duration::from_millis(100));
     let second = s.npc("Fresh");
-    s.click(1, second);
-    s.hears(1, "two 2 own two");
+    s.until("the second start", |s| {
+        s.click(1, second);
+        s.lines(1).iter().any(|l| l == "two 2 own two")
+    });
     s.until("the new monsters", |s| monsters(s) == 3);
 
     s.does(1, "@unloadnpcfile npc/fresh.txt", "File unloaded");

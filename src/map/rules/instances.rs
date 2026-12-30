@@ -581,7 +581,9 @@ fn copies_end_with_their_instance() {
     s.enter(Server::person(1, TOWN, Pos::new(150, 146)));
     let builder = s.npc("Builder");
     let game = s.world.handle().game().clone();
-    let (fixed, listening) = (game.npcs.all(|_| true).len(), game.npcs.listeners("OnExtraEvent").len());
+    // Scripts of rAthena may unload some of theirs meanwhile.
+    let before: std::collections::HashSet<u32> = game.npcs.all(|_| true).iter().map(|npc| npc.id).collect();
+    let listening = game.npcs.listeners("OnExtraEvent").len();
     for round in 1..=3 {
         s.click(1, builder);
         s.hears(1, &format!("built {}", round * 4));
@@ -589,7 +591,9 @@ fn copies_end_with_their_instance() {
         // Only those in town are left.
         s.until("no copies", |_| game.npcs.all(|npc| npc.map.contains('#') || npc.instance != 0).is_empty());
         let town = 4 * round as usize;
-        assert_eq!(game.npcs.all(|_| true).len(), fixed + town);
+        let now = game.npcs.all(|_| true);
+        let new: Vec<_> = now.iter().filter(|n| !before.contains(&n.id)).map(|n| (&n.name, &n.map)).collect();
+        assert_eq!(new.len(), town, "{new:?}");
         assert_eq!(game.npcs.listeners("OnExtraEvent").len(), listening + town);
         assert_eq!(game.flags.instances(), 0);
     }

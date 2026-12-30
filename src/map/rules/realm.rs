@@ -555,6 +555,29 @@ fn guilds(ruleset: Ruleset) {
     assert_eq!(r.saved(2).character.guild, 0);
 }
 
+/// The hub tells about a guild while a member still loads the map.
+fn guild_on_the_way(ruleset: Ruleset) {
+    const EMPERIUM: u32 = 714;
+    let mut r = Realm::new(ruleset);
+    r.join(0, 1, &[(EMPERIUM, 1)]);
+    r.send(1, Packet::new(0x0165).l(1001).text("Knights", 24));
+    let guild = r.saved(1).character.guild;
+    assert_ne!(guild, 0);
+    let mut player = r.scenes[0].map.leave(1, Vanish::Teleported).unwrap();
+    player.saved.pos = Pos::new(50, 50);
+    let there = &mut r.scenes[1];
+    there.map.enter(player, there.now);
+    let from = there.map.number().unwrap();
+    r.hub.handle(Message::Packet { from, bytes: Packet::new(0x3031).l(guild).0 });
+    r.settle();
+    assert_eq!(r.saved(1).character.guild, guild);
+    r.scenes[1].request(1, MapRequest::Loaded);
+    r.wait(200);
+    r.check();
+    assert_eq!(r.saved(1).character.guild, guild);
+    assert!(r.story(1).contains("Knights"));
+}
+
 fn whispers(ruleset: Ruleset) {
     let mut r = Realm::new(ruleset);
     r.join(0, 1, &[]);
@@ -692,6 +715,7 @@ macro_rules! in_both {
 in_both! {
     parties: parties_renewal parties_pre_renewal,
     guilds: guilds_renewal guilds_pre_renewal,
+    guild_on_the_way: guild_on_the_way_renewal guild_on_the_way_pre_renewal,
     channels: channels_renewal channels_pre_renewal,
     letters: letters_renewal letters_pre_renewal,
     storages: storages_renewal storages_pre_renewal,
