@@ -33,7 +33,7 @@ pub(crate) use castles::Castles;
 pub(crate) use engine::Engine;
 pub use host::Group;
 pub use hub::Person;
-pub(crate) use hub::{Hub, Message, Outside, To};
+pub(crate) use hub::{Hub, Message, Outside, Renewed, To};
 pub(crate) use load::{barters, load_with, texts};
 pub use load::{load, settings};
 pub(crate) use sales::Sales;
@@ -93,6 +93,8 @@ impl Rules {
 mod atcommands;
 #[cfg(test)]
 mod auctions;
+#[cfg(test)]
+mod changeover;
 #[cfg(test)]
 mod combat;
 #[cfg(test)]

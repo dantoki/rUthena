@@ -5,13 +5,13 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use rusthena_cpp::{Error, Host, Json, Node, Obj, Program, Result, State, Value};
 use rusthena_protocol::Bytes;
 use rusthena_protocol::server::Character;
-use tracing::{debug, error, warn};
+use tracing::{debug, error, info, warn};
 
 use super::names::{self, Native, native};
 use super::{Rules, Texts};
@@ -49,6 +49,9 @@ impl Person {
     }
 }
 
+/// Why the hub does not take new rules.
+pub(crate) type Renewed = std::result::Result<(), String>;
+
 pub(crate) enum Message {
     /// rAthena's packet to its character server, and the number of the map.
     Packet {
@@ -67,6 +70,8 @@ pub(crate) enum Message {
     Deleted(u32),
     /// A map has written a record that is kept here too.
     Record(Record),
+    /// The maps change over to these rules. Says why the hub does not.
+    Renew(Arc<Rules>, Sender<Renewed>),
     Stop,
 }
 
@@ -97,6 +102,8 @@ pub(crate) struct Hub {
     people_by_name: HashMap<Vec<u8>, u32>,
     /// The map of everyone who is online.
     places: HashMap<u32, u16>,
+    /// New rules only show whether they work, and nothing they do counts.
+    trying: bool,
     started: Instant,
     texts: Arc<Texts>,
     pub(super) problems: HashSet<String>,
@@ -123,6 +130,7 @@ impl Hub {
             people: HashMap::new(),
             people_by_name: HashMap::new(),
             places: HashMap::new(),
+            trying: false,
             started: Instant::now(),
             texts: rules.texts.clone(),
             problems: HashSet::new(),
@@ -177,6 +185,58 @@ impl Hub {
         }
     }
 
+    /// Changes over to new rules. Records are read again, and all else that
+    /// the old ones know goes along. If anything of it would be lost, or the
+    /// new rules fail, everything stays as it is.
+    pub fn renew(&mut self, rules: &Rules) -> Renewed {
+        if Arc::ptr_eq(&self.program, &rules.hub) {
+            self.texts = rules.texts.clone();
+            return Ok(());
+        }
+        // Nothing the new rules do may mix with what is not written yet.
+        self.finish();
+        let kept = self.packed().map_err(|e| format!("what it knows cannot be read: {e}"))?;
+        let program = rules.hub.clone();
+        let old_state = std::mem::replace(&mut self.state, program.state());
+        let old_program = std::mem::replace(&mut self.program, program);
+        let old_texts = std::mem::replace(&mut self.texts, rules.texts.clone());
+        self.trying = true;
+        let taken = catch_unwind(AssertUnwindSafe(|| self.take_over(&kept)));
+        self.trying = false;
+        let changed = std::mem::take(&mut self.changed);
+        let problem = match taken {
+            Ok(Ok(true)) if changed.is_empty() => {
+                self.problems.clear();
+                self.rule("host_renewed", &mut []);
+                return Ok(());
+            }
+            Ok(Ok(true)) => "they change records as soon as they start".to_owned(),
+            Ok(Ok(false)) => "they would lose something of what is under way".to_owned(),
+            Ok(Err(e)) => e.to_string(),
+            Err(_) => "they crash".to_owned(),
+        };
+        (self.state, self.program, self.texts) = (old_state, old_program, old_texts);
+        Err(problem)
+    }
+
+    /// Everything the rules know that is no record.
+    pub(super) fn packed(&mut self) -> Result<Json> {
+        let program = self.program.clone();
+        program.call(self, "host_pack", &mut [])?;
+        let kept = program.global(self, "host_all_kept")?.obj()?;
+        Ok(program.freeze(self, kept))
+    }
+
+    /// Whether the new rules now know all that the old ones did.
+    fn take_over(&mut self, kept: &Json) -> Result<bool> {
+        let program = self.program.clone();
+        program.call(self, "host_start", &mut [])?;
+        let into = program.global(self, "host_all_kept")?.obj()?;
+        program.thaw(self, into, kept)?;
+        program.call(self, "host_unpack", &mut [])?;
+        Ok(self.packed()? == *kept)
+    }
+
     /// Notes what guilds changed since the last time.
     pub fn save(&mut self) {
         self.rule("host_save", &mut []);
@@ -226,6 +286,14 @@ impl Hub {
                 self.people.remove(&person.id);
             }
             Message::Record(record) => self.keep(record),
+            Message::Renew(rules, answer) => {
+                let result = self.renew(&rules);
+                match &result {
+                    Ok(()) => info!("the hub has the new rules"),
+                    Err(e) => error!("the hub keeps its old rules: {e}"),
+                }
+                let _ = answer.send(result);
+            }
             Message::Stop => {}
         }
     }
@@ -307,7 +375,9 @@ impl Hub {
         if old == data.as_ref() {
             return;
         }
-        self.keep(Record { kind: kind.clone(), id, data: data.clone() });
+        if !self.trying {
+            self.keep(Record { kind: kind.clone(), id, data: data.clone() });
+        }
         self.changed.insert((kind, id), data);
     }
 
@@ -328,7 +398,9 @@ impl Hub {
     }
 
     fn deliver(&mut self, to: To, bytes: Vec<u8>) {
-        self.answers.push((to, bytes.into()));
+        if !self.trying {
+            self.answers.push((to, bytes.into()));
+        }
     }
 }
 

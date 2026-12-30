@@ -7,21 +7,22 @@ use rusthena_protocol::Pos;
 use rusthena_protocol::client::MapRequest;
 
 use super::instances::{Server, command};
+use super::realm::Packet;
 
 const NEW_MAP: u16 = 0x0091;
 const VANISH: u16 = 0x0080;
 
 /// A folder whose files the server reads on top of its own.
-struct Folder(PathBuf);
+pub(super) struct Folder(pub(super) PathBuf);
 
 impl Folder {
-    fn new(name: &str) -> Self {
+    pub(super) fn new(name: &str) -> Self {
         let folder = std::env::temp_dir().join(format!("rusthena-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         Self(folder)
     }
 
-    fn write(&self, file: &str, text: &str) {
+    pub(super) fn write(&self, file: &str, text: &str) {
         let path = self.0.join(file);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
@@ -165,6 +166,30 @@ fn tables() {
     assert_eq!(s.drops_seen(1, NEW_MAP), 0);
     let changed = s.world.handle().game().changed_settings();
     assert_eq!(changed.get("max_walk_path").map(|new| &*new.value), Some("9"), "{changed:?}");
+    s.check();
+}
+
+/// The part that all maps share changes over too, or the answer says why not.
+#[test]
+fn the_hub() {
+    let folder = Folder::new("the-hub");
+    let mut s = folder.server(OLD);
+    s.enter(Server::person(1, "prontera", Pos::new(150, 146)));
+    s.enter(Server::person(2, "gef_fild10", Pos::new(241, 199)));
+    s.party(1, 2);
+    s.does(1, "@reloaditemdb", "Item database has been reloaded");
+    s.arrives(1);
+    s.arrives(2);
+    let upstream = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../rules/char/int_party.cpp");
+    let other = std::fs::read_to_string(upstream).unwrap().replace("min_lv", "least_lv");
+    folder.write("rules/char/int_party.cpp", &other);
+    s.does(1, "@reloaditemdb", "auctions keep their old rules until the server starts again");
+    assert!(s.lines(1).iter().any(|l| l.contains("Item database has been reloaded")), "{:?}", s.lines(1));
+    s.arrives(1);
+    s.arrives(2);
+    // The party is still one.
+    s.send(1, Packet::new(0x0108).text("Player1 : still here", 21).sized());
+    s.hears(2, "still here");
     s.check();
 }
 

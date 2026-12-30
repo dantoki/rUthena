@@ -977,6 +977,7 @@ int32 mapif_wis_message(std::shared_ptr<struct WisData> wd) {
 	chmapif_send(person.server, buf, WBUFW(buf, 2));
 	return 0;
 }
+int32 host_whispers = 0;
 int32 mapif_parse_WisRequest(int32 fd) {
 	int32 headersize = 8 + 2 * NAME_LENGTH;
 	int32 length = RFIFOW(fd, 2) - headersize;
@@ -989,10 +990,9 @@ int32 mapif_parse_WisRequest(int32 fd) {
 		mapif_wis_reply(fd, RFIFOCP(fd, 8), 1);
 		return 0;
 	}
-	static int32 wisid = 0;
 	check_ttl_wisdata();
 	std::shared_ptr<struct WisData> wd = std::make_shared<struct WisData>();
-	wd->id = ++wisid;
+	wd->id = ++host_whispers;
 	wd->fd = fd;
 	wd->len = length;
 	wd->gmlvl = RFIFOL(fd, 4);
@@ -1042,6 +1042,71 @@ void host_fame_update(int32 fd) {
 	}
 	record_save("fame", 1, &host_famous);
 	host_send_fame(-1);
+}
+
+// What is no record. It goes with the server from old rules to new ones, see
+// `renew` in hub.rs, so whatever else lasts longer than a packet belongs here.
+struct host_kept {
+	std::vector<host_taken> on_the_way;
+	int32 returns;
+	std::unordered_map<int32, struct party_data> parties;
+	std::unordered_map<int32, CharGuild> guilds;
+	std::unordered_map<int32, int32> storage_users;
+	int32 clan_online[16];
+	std::unordered_map<int32, struct WisData> whispers;
+	int32 last_whisper;
+};
+struct host_kept host_all_kept;
+void host_pack() {
+	struct host_kept* all = &host_all_kept;
+	all->on_the_way = host_on_the_way;
+	all->returns = host_returns;
+	all->parties.clear();
+	for (const auto& pair : party_db)
+		all->parties[pair.first] = *pair.second;
+	all->guilds.clear();
+	for (const auto& pair : guild_db)
+		all->guilds[pair.first] = *pair.second;
+	all->storage_users.clear();
+	for (const auto& pair : storage_users) {
+		if (pair.second != 0)
+			all->storage_users[pair.first] = pair.second;
+	}
+	memcpy(all->clan_online, host_clan_online, sizeof(host_clan_online));
+	all->whispers.clear();
+	for (const auto& pair : wis_db)
+		all->whispers[pair.first] = *pair.second;
+	all->last_whisper = host_whispers;
+}
+void host_unpack() {
+	struct host_kept* all = &host_all_kept;
+	host_on_the_way = all->on_the_way;
+	host_returns = all->returns;
+	for (const auto& pair : all->parties) {
+		std::shared_ptr<struct party_data> party = std::make_shared<struct party_data>();
+		*party = pair.second;
+		party_db[pair.first] = party;
+	}
+	for (const auto& pair : all->guilds) {
+		std::shared_ptr<CharGuild> guild = std::make_shared<CharGuild>();
+		*guild = pair.second;
+		guild_db[pair.first] = guild;
+	}
+	storage_users = all->storage_users;
+	memcpy(host_clan_online, all->clan_online, sizeof(host_clan_online));
+	for (const auto& pair : all->whispers) {
+		std::shared_ptr<struct WisData> whisper = std::make_shared<struct WisData>();
+		*whisper = pair.second;
+		wis_db[pair.first] = whisper;
+	}
+	host_whispers = all->last_whisper;
+}
+// New tables may ask for other experience.
+void host_renewed() {
+	struct host_kept none = {};
+	host_all_kept = none;
+	for (const auto& pair : guild_db)
+		guild_calcinfo(pair.second);
 }
 
 // What the hub calls.

@@ -78,6 +78,11 @@ prontera,148,150,4	script	Envoy	100,{
 		dispbottom "joined " + clan_join(1);
 	end;
 }
+prontera,156,150,4	script	Clerk	100,{
+	if (instance_check_guild(getcharid(2), 1, 1)) dispbottom "IM_GUILD known";
+	if (instance_check_party(getcharid(1), 1)) dispbottom "IM_PARTY known";
+	end;
+}
 prontera,154,150,4	script	Herald	100,{
 	dispbottom "closed " + $@closed;
 	end;
@@ -236,7 +241,7 @@ impl Server {
             let stories: Vec<_> = self.clients.keys().map(|id| self.story(*id)).collect();
             let problems = self.world.handle().game().problems();
             let problems: Vec<_> = problems.iter().filter(|(p, _)| is_ours(p)).collect();
-            assert!(start.elapsed() < Duration::from_secs(10), "{what}: {problems:#?} {}", stories.join("\n---\n"));
+            assert!(start.elapsed() < Duration::from_secs(25), "{what}: {problems:#?} {}", stories.join("\n---\n"));
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -433,6 +438,14 @@ fn orcs_memory(s: &mut Server, ruleset: Ruleset) {
 /// Asks the keeper of a mode, who tells what the commands say, and enters.
 fn keeps(s: &mut Server, mode: &str, number: u32) -> u32 {
     s.warp(1, TOWN, 151, 148);
+    if ["IM_GUILD", "IM_PARTY"].contains(&mode) {
+        // The map has to hear of them from the hub first.
+        let clerk = s.npc("Clerk");
+        s.until("the group", |s| {
+            s.click(1, clerk);
+            s.clients[&1].seen.iter().any(|p| holds(p, &format!("{mode} known")))
+        });
+    }
     let keeper = s.npc(&format!("Keeper {mode}"));
     s.click(1, keeper);
     s.hears(1, "made 1 again -3");

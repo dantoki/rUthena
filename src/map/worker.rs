@@ -258,7 +258,8 @@ impl Shared {
             }
             renewal.done.wait();
             info!("@{command}: read in {read:?}, taken over in {:?}", start.elapsed() - read);
-            return Ok(message(done));
+            let problem = renewal.hub_problem().map(|problem| format!("\n{problem}"));
+            return Ok(message(done) + &problem.unwrap_or_default());
         }
         const LOADED: i64 = 262;
         const UNLOADED: i64 = 1386;
@@ -727,7 +728,10 @@ impl Worker {
         self.apply_all();
         // All workers wait for each other here, so none may crash on the way.
         if renewal.workers.wait().is_leader() {
-            reload::guarded("a reload", "", || renewal.change_common());
+            reload::guarded("a reload", "", || {
+                renewal.tell_hub(&self.shared.exits, &self.game);
+                renewal.change_common();
+            });
             if renewal.scripts {
                 self.shared.exits.stocks.renew();
                 self.shared.exits.battlegrounds.renew();

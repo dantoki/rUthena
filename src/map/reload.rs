@@ -2,7 +2,9 @@
 //! beside the game; then all workers change over at the same moment.
 
 use std::collections::HashMap;
+use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Barrier, Mutex, PoisonError};
+use std::time::Duration;
 
 use anyhow::ensure;
 use rusthena_cpp::Value;
@@ -17,8 +19,9 @@ use crate::map::{Map, Order};
 use crate::npc::{Npc, Npcs, Setup};
 use crate::pc::Player;
 use crate::plugins::Instances;
-use crate::rules::{self, Rules};
+use crate::rules::{self, Message, Renewed, Rules};
 use crate::talk::Standing;
+use crate::worker::Exits;
 
 /// Where the files are, and the rates of the config.
 pub type Origin = Box<dyn Fn() -> anyhow::Result<(Source, Rates)> + Send + Sync>;
@@ -70,6 +73,8 @@ pub(crate) struct Renewal {
     /// Settings that changed.
     settings: Vec<(String, String)>,
     setups: Mutex<HashMap<String, Setup>>,
+    /// What the hub says about the new rules.
+    hub: Mutex<Option<Receiver<Renewed>>>,
     /// All workers, before and after the change.
     pub workers: Barrier,
     /// All workers and whoever asked for this.
@@ -167,6 +172,7 @@ pub(crate) fn read(origin: &Origin, old: &Game, what: What, workers: usize) -> a
         tables,
         settings,
         setups: Mutex::new(setups),
+        hub: Mutex::default(),
         workers: Barrier::new(workers),
         done: Barrier::new(workers + 1),
     })
@@ -183,6 +189,7 @@ impl Renewal {
             tables: false,
             settings: Vec::new(),
             setups: Mutex::default(),
+            hub: Mutex::default(),
             workers: Barrier::new(workers),
             done: Barrier::new(workers + 1),
         })
@@ -198,9 +205,35 @@ impl Renewal {
             tables: true,
             settings: Vec::new(),
             setups: Mutex::default(),
+            hub: Mutex::default(),
             workers: Barrier::new(1),
             done: Barrier::new(1),
         }
+    }
+
+    /// Has the hub change over too, while all maps wait: what they sent before
+    /// comes from the old rules, and what they send later from the new ones.
+    pub fn tell_hub(&self, exits: &Exits, old: &Game) {
+        let (Some(rules), Some(before)) = (&self.game.rules, &old.rules) else { return };
+        if !Arc::ptr_eq(rules, before) {
+            let (to, answer) = channel();
+            exits.hub(Message::Renew(rules.clone(), to));
+            *self.hub.lock().unwrap_or_else(PoisonError::into_inner) = Some(answer);
+        }
+    }
+
+    /// What there is to say if the hub has not changed over.
+    pub fn hub_problem(&self) -> Option<String> {
+        /// It may have to handle much that came first.
+        const LONG: Duration = Duration::from_secs(20);
+        let answer = self.hub.lock().unwrap_or_else(PoisonError::into_inner).take()?;
+        Some(match answer.recv_timeout(LONG) {
+            Ok(Ok(())) => return None,
+            Ok(Err(problem)) => format!(
+                "Parties, guilds, letters and auctions keep their old rules until the server starts again: {problem}"
+            ),
+            Err(_) => "Parties, guilds, letters and auctions have not taken the new rules yet; see the log.".to_owned(),
+        })
     }
 
     /// Changes what all maps have in common, while they all wait.
