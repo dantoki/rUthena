@@ -698,6 +698,22 @@ fn guild_storages(ruleset: Ruleset) {
     r.send(1, rookies(0));
     r.check();
     assert!(!open(&mut r, 2));
+    // What belongs to the guild stays with it when a member leaves, whether
+    // they are here or not.
+    r.script(2, &format!("getitembound {APPLE},3,Bound_Guild;"));
+    r.back(0, 3);
+    r.script(3, &format!("getitembound {APPLE},4,Bound_Guild;"));
+    r.quit(3);
+    r.send(2, Packet::new(0x0159).l(guild).l(2).l(1002).text("bye", 40));
+    r.send(1, Packet::new(0x015b).l(guild).l(3).l(1003).text("bye", 40));
+    r.check();
+    assert_eq!((r.saved(2).character.guild, r.amount(2, APPLE)), (0, 0));
+    r.back(0, 3);
+    r.wait(200);
+    assert_eq!((r.saved(3).character.guild, r.amount(3, APPLE)), (0, 0), "{}", r.story(3));
+    assert!(open(&mut r, 1));
+    close(&mut r, 1);
+    assert_eq!(r.database.count(APPLE), 7);
     // It is all there after a restart, and gone with the guild.
     let mut r = r.restart(ruleset);
     r.back(0, 1);
@@ -706,6 +722,112 @@ fn guild_storages(ruleset: Ruleset) {
     close(&mut r, 1);
     assert_eq!(stored(&r), 0);
     r.check();
+}
+
+/// A letter whose items arrive when the player has just gone to another map,
+/// or logged out, or cannot carry them.
+fn letters_that_miss_their_reader(ruleset: Ruleset) {
+    let mut r = Realm::new(ruleset);
+    r.join(0, 1, &[(POTION, 10)]);
+    r.join(1, 2, &[]);
+    r.send(1, Packet::new(0x0a08).text("Player2", 24));
+    r.send(1, Packet::new(0x0a04).w(2).w(3));
+    r.wait(1500);
+    let letter = Packet::new(0x0a6e).text("Player2", 24).text("Player1", 24).l(1000).l(0).w(3).w(6).l(1002);
+    r.send(1, letter.text("Hey", 3).text("howdy", 6).sized());
+    r.wait(500);
+    let ask = || MapRequest::Other(Packet::new(0x09f3).l(1).l(0).b(0).0);
+    let zeny = |r: &mut Realm| {
+        let packet = MapRequest::Other(Packet::new(0x09f1).l(1).l(0).b(0).0);
+        let scene = r.scene_of(2);
+        r.scenes[scene].request(2, packet);
+    };
+    let look = |r: &mut Realm| {
+        r.send(2, Packet::new(0x09e8).b(0).l(0).l(0));
+        r.wait(1500);
+    };
+    look(&mut r);
+    let before = r.zeny(2);
+    for step in 0..2 {
+        let scene = r.scene_of(2);
+        r.scenes[scene].request(2, ask());
+        if step == 0 {
+            zeny(&mut r);
+        }
+        // The answer has not come yet.
+        r.go(2, 1 - scene, Pos::new(50, 50));
+        r.wait(1500);
+        r.check();
+        assert_eq!((r.amount(2, POTION), r.zeny(2)), (0, before), "{}", r.story(2));
+        look(&mut r);
+    }
+    r.send(2, Packet::new(0x09f3).l(1).l(0).b(0));
+    r.wait(1500);
+    zeny(&mut r);
+    r.wait(1500);
+    r.check();
+    assert_eq!((r.amount(2, POTION), r.zeny(2)), (3, before + 1000), "{}", r.story(2));
+    // Only once.
+    r.wait(1500);
+    look(&mut r);
+    r.send(2, Packet::new(0x09f3).l(1).l(0).b(0));
+    r.wait(1500);
+    assert_eq!(r.amount(2, POTION), 3);
+}
+
+/// An inventory with places that were bought.
+fn more_places(ruleset: Ruleset) {
+    let mut r = Realm::new(ruleset);
+    // Light, and each needs a place of its own.
+    const FLOWER: u32 = 2207;
+    let flowers: Vec<(u32, u16)> = (0..120).map(|_| (FLOWER, 1)).collect();
+    let mut saved = Realm::new_player(1, &flowers);
+    saved.character.stats[0] = 99;
+    saved.status = serde_json::json!({ "character": { "inventory_slots": 122 } });
+    r.enter(0, saved);
+    r.check();
+    // Everything is still there when something changes.
+    r.script(1, "getitem 501,2;");
+    r.script(1, "consumeitem 501;");
+    assert_eq!((r.amount(1, FLOWER), r.amount(1, POTION)), (120, 2), "{}", r.story(1));
+    r.travel(1);
+    r.script(1, "getitem 512,1; getitem 909,1;");
+    assert_eq!((r.amount(1, FLOWER), r.amount(1, APPLE), r.amount(1, JELLOPY)), (120, 1, 0));
+}
+
+/// Whoever talks to an NPC cannot trade: the script counts on what they have.
+fn no_trades_in_dialogues(ruleset: Ruleset) {
+    let mut r = Realm::new(ruleset);
+    r.join(0, 1, &[(POTION, 10)]);
+    r.join(0, 2, &[]);
+    r.screen(2);
+    let asked = |r: &mut Realm, from: u32, to: u32| {
+        r.screen(to);
+        r.send(from, Packet::new(0x00e4).l(to));
+        r.check();
+        !r.got(to, 0x01f4).is_empty()
+    };
+    r.script(1, "mes \"Wait\"; next; mes \"Done\"; close;");
+    assert!(!asked(&mut r, 1, 2) && !asked(&mut r, 2, 1));
+    // The question may be older than the dialogue.
+    let npc = r.scenes[0].map.game.npcs.system().id;
+    r.want(1, MapRequest::NpcNext { id: npc });
+    assert!(!asked(&mut r, 2, 1));
+    r.want(1, MapRequest::NpcClose { id: npc });
+    assert!(asked(&mut r, 2, 1), "{}", r.story(1));
+    r.script(1, "mes \"Wait\"; next; close;");
+    r.send(1, Packet::new(0x00e6).b(3));
+    r.send(1, Packet::new(0x00e8).w(2).l(4));
+    r.send(1, Packet::new(0x00eb));
+    r.send(2, Packet::new(0x00eb));
+    r.send(1, Packet::new(0x00ef));
+    r.send(2, Packet::new(0x00ef));
+    assert_eq!((r.amount(1, POTION), r.amount(2, POTION)), (10, 0));
+    // Nor does one that only sleeps keep them.
+    r.want(1, MapRequest::NpcNext { id: npc });
+    r.want(1, MapRequest::NpcClose { id: npc });
+    r.script(1, "sleep2 60000;");
+    assert!(asked(&mut r, 2, 1), "{}", r.story(1));
 }
 
 /// Two maps, on the first of which these NPCs stand.
@@ -1197,6 +1319,9 @@ fn stylists_renewal() {
 }
 in_both! {
     cash_shops: cash_shops_renewal cash_shops_pre_renewal,
+    letters_that_miss_their_reader: missed_letters_renewal missed_letters_pre_renewal,
+    more_places: more_places_renewal more_places_pre_renewal,
+    no_trades_in_dialogues: no_trades_renewal no_trades_pre_renewal,
     floors: floors_renewal floors_pre_renewal,
     changed_items: changed_items_renewal changed_items_pre_renewal,
     serials: serials_renewal serials_pre_renewal,

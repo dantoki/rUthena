@@ -37,6 +37,11 @@ fn cell(x: i64, y: i64) -> Pos {
     Pos::new(part(x), part(y))
 }
 
+/// Ends a command, which goes on where the player is.
+fn elsewhere() -> Error {
+    Error::new("the player is on another map")
+}
+
 fn unit_id(value: i64) -> u32 {
     u32::try_from(value).unwrap_or(0)
 }
@@ -137,14 +142,17 @@ impl Map {
     }
 
     /// `map_getcell`: what is asked for is one of rAthena's `CELL_*`.
-    fn cell_answer(&self, program: &Program, x: i64, y: i64, what: i64) -> i64 {
+    fn cell_answer(&self, program: &Program, map: i64, x: i64, y: i64, what: i64) -> i64 {
         let is = |name: &str| program.constant(name) == Some(what);
-        let (width, height) = (i64::from(self.cells.width()), i64::from(self.cells.height()));
+        let number = u16::try_from(map).ok().filter(|n| Some(*n) != self.number());
+        let other = number.and_then(|n| self.game.cells_of(&self.game.map_name(n)?));
+        let cells = other.as_ref().unwrap_or(&self.cells);
+        let (width, height) = (i64::from(cells.width()), i64::from(cells.height()));
         let blocked = is("CELL_CHKNOPASS") || is("CELL_CHKNOREACH");
         if x < 0 || y < 0 || x >= width - 1 || y >= height - 1 {
             return is("CELL_CHKNOPASS").into();
         }
-        let kind = self.cells.kind(x as i32, y as i32).unwrap_or(1);
+        let kind = cells.kind(x as i32, y as i32).unwrap_or(1);
         let walkable = kind != 1 && kind != 5;
         if blocked {
             return (!walkable).into();
@@ -163,7 +171,7 @@ impl Map {
             }
         }
         let marks = self.engine.marks.get(&cell(x, y)).copied().unwrap_or(0);
-        if marks == 0 {
+        if marks == 0 || other.is_some() {
             return 0;
         }
         for mark in ["NPC", "BASILICA", "LANDPROTECTOR", "NOVENDING", "NOCHAT", "MAELSTROM", "ICEWALL", "NOBUYINGSTORE"]
@@ -185,9 +193,7 @@ impl Map {
         let packet: rusthena_protocol::Bytes = bytes.into();
         let id = unit.map_or(0, |u| self.id_of(u));
         if name("SELF") {
-            if let Some(player) = self.players.get(&id) {
-                player.send(packet);
-            }
+            self.send_to(id, &packet);
         } else if name("AREA") || name("AREA_WOS") || name("AREA_WOC") || name("AREA_WOSC") || name("AREA_CHAT_WOC") {
             let Some(unit) = unit else { return true };
             let pos = self.place_of(unit);
@@ -245,6 +251,9 @@ impl Map {
                 self.members(kind, group)
                     .filter(|p| (itself || p.id() != id) && (reach != Reach::Area || sees(p.pos(), pos)))
                     .for_each(|p| p.send(packet.clone()));
+                if reach == Reach::Everywhere {
+                    self.spies(kind, group).filter(|p| p.id() != id).for_each(|p| p.send(packet.clone()));
+                }
                 if reach == Reach::Everywhere && !self.engine.from_hub {
                     let from = self.name.clone();
                     self.effects.push(Effect::Group { kind, group, from, packet: packet.clone() });
@@ -272,7 +281,7 @@ impl Map {
         let mut thread = rusthena_script::Thread::new(program, 0);
         let now = self.clock;
         let player = Some(player).filter(|id| self.players.contains_key(id));
-        let mut host = ScriptHost { map: self, now, player, npc, wait: Wait::Nothing, dialogue: false };
+        let mut host = ScriptHost { map: self, now, player, npc, wait: Wait::Nothing, dialogue: false, hops: 0 };
         if let Err(e) = thread.run(&mut host)
             && game.note_problem(&e.to_string())
         {
@@ -368,7 +377,8 @@ impl Host for Map {
     fn missing(&mut self, name: &str) -> Result<Value> {
         let problem = format!("rules: {name} does nothing yet");
         if self.game.note_problem(&problem) {
-            tracing::debug!("{problem}");
+            // A field that is not there is read by the original as well.
+            if name.contains(' ') { tracing::debug!("{problem}") } else { tracing::warn!("{problem}") }
         }
         Ok(Value::Null)
     }
@@ -381,7 +391,16 @@ impl Host for Map {
         Ok(match native {
             // Time and chance.
             Tick => Value::Int(self.clock as i64),
-            Time => Value::Int(chrono::Utc::now().timestamp()),
+            Time => {
+                let now = Value::Int(chrono::Utc::now().timestamp());
+                if let Some(place) = args.first().copied() {
+                    match place {
+                        Value::Null | Value::Int(_) => args[0] = now,
+                        place => program.save(self, place, now)?,
+                    }
+                }
+                now
+            }
             Year => Value::Int(Local::now().year().into()),
             Month => Value::Int(Local::now().month().into()),
             DayOfMonth => Value::Int(Local::now().day().into()),
@@ -528,7 +547,7 @@ impl Host for Map {
             }
             PlayerById => {
                 let id = unit_id(int(0)?);
-                if self.players.contains_key(&id) { self.unit(id).into() } else { Value::Null }
+                if self.reaches(id) { self.unit(id).into() } else { Value::Null }
             }
             MonsterById => {
                 let id = unit_id(int(0)?);
@@ -576,16 +595,18 @@ impl Host for Map {
                     |s: &crate::talk::Standing| s.npc.sprite.is_some() && crate::map::distance(s.pos, at) <= range;
                 self.npcs.values().any(near).into()
             }
+            PlayerByAccount => {
+                let wanted = unit_id(int(0)?);
+                self.player_with_account(wanted).map_err(|()| elsewhere())?.into()
+            }
             PlayerByCharacter => {
                 let wanted = unit_id(int(0)?);
-                let found = self.players.values().find(|p| p.saved.character.id == wanted).map(Player::id);
-                found.and_then(|id| self.unit(id)).into()
+                self.player_with_character(wanted).map_err(|()| elsewhere())?.into()
             }
             PlayerByName => {
                 let name = self.text(args[0]);
-                let same = |p: &&Player| p.saved.character.name.eq_ignore_ascii_case(&name);
-                let found = self.players.values().find(same).map(Player::id);
-                found.and_then(|id| self.unit(id)).into()
+                let partial = args.get(1).is_some_and(|a| a.truth()) && self.setting("partial_name_scan") != 0;
+                self.player_named(&name, partial).map_err(|()| elsewhere())?.into()
             }
             NewId => Value::Int(self.engine.next_object.take().unwrap_or_else(|| self.game.new_id()).into()),
             AddId => {
@@ -666,6 +687,9 @@ impl Host for Map {
                     self.engine.moving = false;
                     self.push(id);
                     return result;
+                }
+                if self.npcs.contains_key(&id) {
+                    self.step_npc(id, to);
                 }
                 if let Some(thing) = self.engine.things.get_mut(&id) {
                     let old = thing.pos.replace(to);
@@ -814,7 +838,7 @@ impl Host for Map {
                 let shown = if native == MapShown { source(&name) } else { None };
                 program.new_text(self, shown.unwrap_or(name))
             }
-            CellAnswer => Value::Int(self.cell_answer(program, int(1)?, int(2)?, int(3)?)),
+            CellAnswer => Value::Int(self.cell_answer(program, int(0)?, int(1)?, int(2)?, int(3)?)),
             MarkCell => {
                 let (at, bit) = (cell(int(1)?, int(2)?), int(3)?);
                 let marks = self.engine.marks.entry(at).or_default();
@@ -965,8 +989,8 @@ impl Host for Map {
                         self.engine.saves.push(sender);
                     }
                     self.engine.to_hub.push(bytes);
-                } else if let Some(player) = self.players.get(&to) {
-                    player.send(bytes.into());
+                } else {
+                    self.send_to(to, &bytes.into());
                 }
                 Value::Int(0)
             }
@@ -989,32 +1013,45 @@ impl Host for Map {
                 self.effects.push(Effect::Everywhere { rule, numbers, text });
                 Value::Null
             }
-            Command => {
-                let id = unit_id(int(0)?);
-                let line = self.text(args[2]);
-                let allowed = self.players.get(&id).is_some_and(|p| p.saved.game_master);
-                match line.strip_prefix(b"@") {
-                    Some(line) if allowed => {
-                        self.game_master(id, &String::from_utf8_lossy(line), self.clock);
+            ScriptConstant => {
+                let name = program.string(self, args[0])?;
+                match super::load::constant(&self.game.data.names, program, &name) {
+                    Some(value) => {
+                        args[1] = Value::Int(value);
                         true.into()
                     }
-                    _ => false.into(),
+                    None => false.into(),
                 }
+            }
+            ConfigSwitch => {
+                let text = program.string(self, args[0])?;
+                Value::Int(super::load::config_switch(&text))
+            }
+            Ask => {
+                let what = program.string(self, args[0])?;
+                let (a, b, text) = (int(1)?, int(2)?, self.text(args[3]));
+                Value::Int(self.ask(&what, a, b, text))
+            }
+            AskText => {
+                let what = program.string(self, args[0])?;
+                let text = self.ask_text(&what, int(1)?);
+                program.new_text(self, text)
+            }
+            Account => {
+                let what = program.string(self, args[0])?;
+                let order = crate::worker::AccountOrder {
+                    what,
+                    by: unit_id(int(1)?),
+                    group: unit_id(int(2)?),
+                    number: int(3)?,
+                    name: self.text(args[4]),
+                    text: self.text(args[5]),
+                };
+                self.tell_outside(crate::worker::WorldEvent::Account(order));
+                Value::Null
             }
             Audit => {
                 tracing::info!(target: "audit", "{}", program.string(self, args[0])?);
-                Value::Null
-            }
-            Ban => {
-                let (account, seconds) = (unit_id(int(0)?), int(1)?.max(0) as u64);
-                let name = program.string(self, args[2])?;
-                tracing::warn!(target: "audit", "{name} is banned for {seconds} seconds (0: for good) by the rules");
-                if let Some(player) = self.players.get(&account) {
-                    player.link.outbox.disconnect();
-                }
-                if let Some(exits) = &self.exits {
-                    let _ = exits.events.send(crate::worker::WorldEvent::Ban { account, seconds });
-                }
                 Value::Null
             }
             EventDo => {
@@ -1123,7 +1160,7 @@ impl Host for Map {
                 return result;
             }
             IsConnected if int(0)? == i64::from(HUB) => true.into(),
-            IsConnected => self.players.contains_key(&unit_id(int(0)?)).into(),
+            IsConnected => self.reaches(unit_id(int(0)?)).into(),
             Disconnect => {
                 if let Some(player) = self.players.get(&unit_id(int(0)?)) {
                     player.link.outbox.disconnect();
@@ -1166,6 +1203,7 @@ impl Host for Map {
                 let id = self.id_of(unit);
                 if self.is_native(id) {
                     self.pull(id);
+                    self.reread_monster(id);
                     self.show_spawn(id);
                     return Ok(Value::Int(0));
                 }
@@ -1173,7 +1211,7 @@ impl Host for Map {
             }
             Message => {
                 let number = int(args.len() - 1)?;
-                let text = self.engine.rules.as_ref().and_then(|r| r.messages.get(&number).cloned());
+                let text = self.engine.rules.as_ref().and_then(|r| r.texts.messages.get(&number).cloned());
                 program.new_text(self, text.unwrap_or_else(|| "??".into()))
             }
 
@@ -1214,8 +1252,7 @@ impl Host for Map {
                 let Some(name) = name.filter(|n| self.game.has_map(n)) else {
                     return Ok(Value::Int(program.constant("SETPOS_MAPINDEX").unwrap_or(1)));
                 };
-                self.effects.push(Effect::Warp { account_id: id, map: name, pos: cell(int(2)?, int(3)?) });
-                Value::Int(0)
+                Value::Int(self.warp(id, name, cell(int(2)?, int(3)?)))
             }
             GainItem | LoseItem | WearItem | TakeOffItem | ShowWorn => {
                 let result = program.call(self, names::name(function), args);

@@ -1,10 +1,11 @@
 //! The parts of the C and C++ libraries, and of rAthena's `util`, that rules
 //! use.
 
-use crate::ast::Op;
+use crate::ast::{Op, Ty};
 use crate::bytes::{bytes_of, cut, length};
 use crate::names::Sym;
 use crate::program::{Method, Program, fit};
+use crate::scan::{Scanned, scan};
 use crate::store::{ANY, Kind, Node, Obj, Place};
 use crate::vm::{END, Value, binary, number};
 use crate::{Error, Host, Result};
@@ -28,6 +29,8 @@ names!(Function {
     Round: "round",
     Sqrt: "sqrt",
     Pow: "pow",
+    Log: "log",
+    Log10: "log10",
     Swap: "swap",
     Memset: "memset",
     MemsetFrom: "memset from",
@@ -40,12 +43,18 @@ names!(Function {
     ErsFree: "ers_free",
     Memcmp: "memcmp",
     Strstr: "strstr" | "strchr",
+    Stristr: "stristr",
     Strcmp: "strcmp" | "strcmpi" | "stricmp" | "strcasecmp" | "strncmp" | "strncmpi" | "strncasecmp",
-    Strlen: "strlen" | "safestrnlen",
-    Strcpy: "strcpy" | "strncpy" | "safestrncpy",
+    Strlen: "strlen" | "safestrnlen" | "strnlen",
+    Strcpy: "strcpy" | "safestrncpy",
+    Strncpy: "strncpy",
+    Strcat: "strcat" | "strncat",
     Print: "sprintf" | "vsprintf",
     PrintSized: "snprintf" | "safesnprintf" | "vsnprintf",
-    Atoi: "atoi" | "atou" | "atol" | "atoll" | "stoi" | "stol" | "stoul" | "stoll" | "strtol" | "strtoul",
+    Atoi: "atoi" | "atou" | "atol" | "atoll" | "stoi" | "stol" | "stoul" | "stoll",
+    Strtol: "strtol" | "strtoul" | "strtoll" | "strtoull",
+    Atof: "atof" | "strtod" | "strtof",
+    Scan: "sscanf",
     ToString: "to_string" | "string" | "aStrdup",
     Same: "move"
         | "static_pointer_cast"
@@ -70,6 +79,7 @@ names!(Function {
     CountIf: "count_if",
     StdFind: "find",
     Sort: "sort",
+    SortList: "qsort",
     Fill: "fill",
     FillAll: "fill_n",
     Advance: "advance" | "next",
@@ -77,7 +87,14 @@ names!(Function {
     Begin: "begin",
     End: "end",
     AddCapped: "safe_addition_cap",
-    IsDigit: "isdigit",
+    IsDigit: "isdigit" | "ISDIGIT",
+    IsLetter: "isalpha" | "ISALPHA",
+    IsLetterOrDigit: "isalnum" | "ISALNUM",
+    IsSpace: "isspace" | "ISSPACE",
+    IsHex: "isxdigit" | "ISXDIGIT",
+    IsUpper: "isupper" | "ISUPPER",
+    IsLower: "islower" | "ISLOWER",
+    IsPrintable: "isprint" | "ISPRINT",
     ToLower: "tolower" | "TOLOWER",
     ToUpper: "toupper" | "TOUPPER",
     Wide: "wire",
@@ -106,6 +123,8 @@ names!(Named {
     Room: "reserve" | "shrink_to_fit",
     Begin: "begin" | "cbegin",
     End: "end" | "cend",
+    BackBegin: "rbegin",
+    BackEnd: "rend",
     Erase: "erase",
     Insert: "insert",
     Emplace: "emplace" | "insert_or_assign",
@@ -119,6 +138,34 @@ names!(Named {
     Compare: "compare",
     Fill: "fill",
 });
+
+/// A negative number as the original shows it without a sign.
+fn unsigned(value: i64) -> u64 {
+    if value < 0 && value >= i32::MIN.into() { u64::from(value as u32) } else { value as u64 }
+}
+
+/// The number a text begins with, and where it ends, like `strtol`.
+fn whole(text: &str, base: u32) -> (i64, usize) {
+    let trimmed = text.trim_start();
+    let (minus, digits) = match trimmed.strip_prefix(['-', '+']) {
+        Some(digits) => (trimmed.starts_with('-'), digits),
+        None => (false, trimmed),
+    };
+    let hex = digits.strip_prefix("0x").or_else(|| digits.strip_prefix("0X"));
+    let hex = hex.filter(|rest| rest.starts_with(|c: char| c.is_ascii_hexdigit()));
+    let (base, digits) = match (base, hex) {
+        (0 | 16, Some(rest)) => (16, rest),
+        (0, None) if digits.starts_with('0') => (8, digits),
+        (0, None) => (10, digits),
+        (base, _) => (base.clamp(2, 36), digits),
+    };
+    let count = digits.chars().take_while(|c| c.is_digit(base)).count();
+    if count == 0 {
+        return (0, 0);
+    }
+    let value = i64::from_str_radix(&digits[..count], base).unwrap_or(i64::MAX);
+    (if minus { -value } else { value }, text.len() - digits.len() + count)
+}
 
 fn two(args: &[Value]) -> Result<(Value, Value)> {
     match args {
@@ -154,8 +201,17 @@ impl Program {
                 let (a, b) = two(args)?;
                 Value::Float(number(a)?.powf(number(b)?))
             }
+            Function::Log => Value::Float(number(one(args)?)?.ln()),
+            Function::Log10 => Value::Float(number(one(args)?)?.log10()),
             Function::Swap => {
-                two(args)?;
+                if let (Value::Obj(a), Value::Obj(b)) = two(args)? {
+                    // Structs change places as a whole.
+                    let old = [a, b].map(|obj| self.copy(host, Value::Obj(obj), Place::Temp, 0));
+                    let [old_a, old_b] = old;
+                    self.fill(host, a, old_b?)?;
+                    self.fill(host, b, old_a?)?;
+                    return Ok(Value::Null);
+                }
                 args.swap(0, 1);
                 Value::Null
             }
@@ -166,7 +222,10 @@ impl Program {
                         let value = args.get(1).map_or(Ok(0), |v| v.int())? as u8;
                         self.write_buffer(host, list, at as usize, &vec![value; count])?;
                     }
-                    Value::Obj(obj) => self.clear(host, obj, 0)?,
+                    Value::Obj(obj) => {
+                        let [value, count] = [1, 2].map(|n| args.get(n).map_or(Ok(0), |v| v.int()));
+                        self.set_bytes(host, obj, value? as u8, count?.max(0) as u32)?;
+                    }
                     place @ (Value::Local(_) | Value::Field(..)) => {
                         // `memset(&flag, …)` where `flag` is a pointer that
                         // points to a struct clears the struct.
@@ -255,7 +314,7 @@ impl Program {
                 let (a, b) = (self.bytes(host, a, count)?, self.bytes(host, b, count)?);
                 Value::Int(a.cmp(&b) as i64)
             }
-            Function::Strstr => {
+            Function::Strstr | Function::Stristr => {
                 let (text, part) = two(args)?;
                 let all = self.string(host, text)?;
                 // `strchr` looks for one character.
@@ -263,7 +322,12 @@ impl Program {
                     Value::Int(character) => char::from(character as u8).to_string(),
                     part => self.string(host, part)?,
                 };
-                match all.find(&part) {
+                let found = if function == Function::Strstr {
+                    all.find(&part)
+                } else {
+                    all.to_ascii_lowercase().find(&part.to_ascii_lowercase())
+                };
+                match found {
                     None => Value::Null,
                     Some(at) => {
                         let at = all[..at].chars().count() as i64;
@@ -292,7 +356,10 @@ impl Program {
                 }
                 Value::Int(a.cmp(&b) as i64)
             }
-            Function::Strlen => Value::Int(length(&self.string(host, one(args)?)?) as i64),
+            Function::Strlen => {
+                let known = length(&self.string(host, one(args)?)?) as i64;
+                Value::Int(args.get(1).map_or(Ok(known), |most| most.int().map(|most| known.min(most.max(0))))?)
+            }
             Function::Wide => {
                 let (buffer, width) = two(args)?;
                 self.wide(host, buffer, width)?
@@ -305,11 +372,23 @@ impl Program {
                 let (list, at) = self.in_buffer(host, buffer).ok_or_else(|| Error::new("not a buffer"))?;
                 Value::Iter(list, u32::try_from(at as i64 + by.int()?).map_err(|_| Error::new("before a buffer"))?)
             }
-            Function::Strcpy => {
+            Function::Strcat => {
+                let (to, from) = two(args)?;
+                let mut more = self.string(host, from)?;
+                if let Some(most) = args.get(2) {
+                    cut(&mut more, most.int()?.max(0) as usize);
+                }
+                let text = self.string(host, to)? + &more;
+                self.write_text(host, to, text)?;
+                to
+            }
+            Function::Strcpy | Function::Strncpy => {
                 let (to, from) = two(args)?;
                 let mut text = self.string(host, from)?;
                 if let Some(limit) = args.get(2) {
-                    let limit = limit.int()?.max(1) as usize - 1;
+                    // Only the safe one keeps room for the end.
+                    let end = usize::from(function == Function::Strcpy);
+                    let limit = (limit.int()?.max(0) as usize).saturating_sub(end);
                     cut(&mut text, limit);
                 }
                 if let Some((list, at)) = self.in_buffer(host, to) {
@@ -337,6 +416,36 @@ impl Program {
                 let text = text.trim_start();
                 let end = text.char_indices().find(|(i, c)| !(c.is_ascii_digit() || *i == 0 && matches!(c, '-' | '+')));
                 Value::Int(text[..end.map_or(text.len(), |e| e.0)].parse().unwrap_or(0))
+            }
+            Function::Strtol => {
+                let text = self.string(host, one(args)?)?;
+                let base = args.get(2).map_or(Ok(10), |v| v.int())?;
+                let (value, end) = whole(&text, base as u32);
+                if let Some(place @ (Value::Local(_) | Value::Field(..))) = args.get(1).copied() {
+                    let rest = self.new_text(host, text[end..].to_owned());
+                    self.save(host, place, rest)?;
+                }
+                Value::Int(value)
+            }
+            Function::Atof => {
+                let text = self.string(host, one(args)?)?;
+                match scan(&text, "%f").1.first() {
+                    Some(Scanned::Float(value)) => Value::Float(*value),
+                    _ => Value::Float(0.0),
+                }
+            }
+            Function::Scan => {
+                let (text, format) = two(args)?;
+                let (text, format) = (self.string(host, text)?, self.string(host, format)?);
+                let (count, found) = scan(&text, &format);
+                for (value, place) in found.into_iter().zip(args.iter().skip(2)) {
+                    match value {
+                        Scanned::Int(value) => self.save(host, *place, Value::Int(value))?,
+                        Scanned::Float(value) => self.save(host, *place, Value::Float(value))?,
+                        Scanned::Text(text) => self.write_text(host, *place, text)?,
+                    }
+                }
+                Value::Int(count.map_or(-1, |c| c as i64))
             }
             Function::ToString => {
                 let text = match one(args)? {
@@ -422,7 +531,9 @@ impl Program {
                 }
             }
             Function::Sort => {
-                let Value::Iter(list, _) = one(args)? else { return Err(Error::new("needs a range")) };
+                let Value::Iter(list, from) = one(args)? else { return Err(Error::new("needs a range")) };
+                // `rbegin` to `rend`
+                let backwards = from == END && matches!(args.get(1), Some(Value::Iter(_, 0)));
                 let count = self.count(host, list)?;
                 let mut values = Vec::with_capacity(count as usize);
                 for at in 0..count {
@@ -444,8 +555,44 @@ impl Program {
                         at -= 1;
                     }
                 }
+                if backwards {
+                    values.reverse();
+                }
                 if let Some(Node::List { values: old, .. }) = host.state().store.node_mut(list) {
                     *old = values;
+                }
+                Value::Null
+            }
+            Function::SortList => {
+                let [on, count, _, test] = *args else { return Err(Error::new("not enough arguments")) };
+                let (list, start) = match on {
+                    Value::Iter(list, at) => (list, at as usize),
+                    on => (on.obj()?, 0),
+                };
+                let count = count.int()?.clamp(0, i64::from(self.count(host, list)?)) as usize;
+                let of = match host.state().store.node(list) {
+                    Some(Node::List { of, .. }) => *of,
+                    _ => return Err(Error::new("this is not a list")),
+                };
+                let mut values = Vec::with_capacity(count);
+                for at in start..start + count {
+                    values.push(self.element(host, list, at as u32)?);
+                }
+                for end in 1..values.len() {
+                    let mut at = end;
+                    while at > 0 {
+                        let pair = Node::List { of, values: vec![values[at], values[at - 1]] };
+                        let pair = host.state().store.add(Place::Temp, 0, pair);
+                        let order = self.call_value(host, test, &mut [Value::Iter(pair, 0), Value::Iter(pair, 1)])?;
+                        if order.int()? >= 0 {
+                            break;
+                        }
+                        values.swap(at, at - 1);
+                        at -= 1;
+                    }
+                }
+                if let Some(Node::List { values: old, .. }) = host.state().store.node_mut(list) {
+                    values.into_iter().enumerate().for_each(|(i, v)| old[start + i] = v);
                 }
                 Value::Null
             }
@@ -487,6 +634,13 @@ impl Program {
                 Value::Int(a.int()?.saturating_add(b.int()?).min(cap))
             }
             Function::IsDigit => (one(args)?.int()? as u8).is_ascii_digit().into(),
+            Function::IsLetter => (one(args)?.int()? as u8).is_ascii_alphabetic().into(),
+            Function::IsLetterOrDigit => (one(args)?.int()? as u8).is_ascii_alphanumeric().into(),
+            Function::IsSpace => matches!(one(args)?.int()? as u8, b' ' | b'\t'..=b'\r').into(),
+            Function::IsHex => (one(args)?.int()? as u8).is_ascii_hexdigit().into(),
+            Function::IsUpper => (one(args)?.int()? as u8).is_ascii_uppercase().into(),
+            Function::IsLower => (one(args)?.int()? as u8).is_ascii_lowercase().into(),
+            Function::IsPrintable => matches!(one(args)?.int()? as u8, b' '..=b'~').into(),
             Function::ToLower | Function::ToUpper => match one(args)? {
                 // The one of rAthena changes a text in place.
                 Value::Obj(text) => {
@@ -503,6 +657,31 @@ impl Program {
                 letter => Value::Int((letter.int()? as u8).to_ascii_uppercase().into()),
             },
         })
+    }
+
+    /// `memset` of a list, a struct or a text.
+    fn set_bytes<H: Host>(&self, host: &mut H, obj: Obj, byte: u8, count: u32) -> Result<()> {
+        let Some(node) = host.state().store.node(obj) else { return self.clear(host, obj, 0) };
+        let (ty, width) = match node {
+            Node::Text(_) if byte != 0 => {
+                let text = char::from(byte).to_string().repeat(count.min(1 << 16) as usize);
+                return self.write_text(host, Value::Obj(obj), text);
+            }
+            // Enums that are filled like this have one byte each.
+            Node::List { of, .. } if self.types.kind(*of) == Kind::Any && byte != 0 => (Ty::Int(8, true), 4),
+            Node::List { of, .. } => match self.types.kind(*of) {
+                Kind::Num(ty @ (Ty::Int(..) | Ty::Bool)) => (ty, self.size(*of).max(1)),
+                _ if byte == 0 => return self.clear(host, obj, 0),
+                _ => return Err(Error::new("memset with this value is not supported")),
+            },
+            _ if byte == 0 => return self.clear(host, obj, 0),
+            _ => return Err(Error::new("memset with this value is not supported")),
+        };
+        let value = fit(ty, Value::Int(i64::from_le_bytes([byte; 8])));
+        if let Some(Node::List { values, .. }) = host.state().store.node_mut(obj) {
+            values.iter_mut().take((count / width) as usize).for_each(|v| *v = value);
+        }
+        Ok(())
     }
 
     fn fill_leaves<H: Host>(&self, host: &mut H, list: Value, value: Value) -> Result<()> {
@@ -552,7 +731,7 @@ impl Program {
                 out.push(char);
                 continue;
             }
-            let (mut zeros, mut left, mut width, mut most) = (false, false, 0, None);
+            let (mut zeros, mut left, mut plus, mut width, mut most) = (false, false, false, 0, None);
             loop {
                 match chars.next() {
                     Some('0') if width == 0 && most.is_none() => zeros = true,
@@ -566,7 +745,8 @@ impl Program {
                         *most.as_mut().unwrap_or(&mut width) = given.clamp(0, 4096) as usize;
                     }
                     Some('-') => left = true,
-                    Some('l' | 'h' | 'z' | '+' | ' ') => {}
+                    Some('+') => plus = true,
+                    Some('l' | 'h' | 'z' | ' ') => {}
                     Some('%') => {
                         out.push('%');
                         break;
@@ -574,19 +754,30 @@ impl Program {
                     Some(kind) => {
                         let value = rest.next().copied().unwrap_or(Value::Null);
                         let text = match (kind, value) {
-                            ('x', value) => format!("{:x}", value.int()?),
-                            ('X', value) => format!("{:X}", value.int()?),
+                            ('x', value) => format!("{:x}", unsigned(value.int()?)),
+                            ('X', value) => format!("{:X}", unsigned(value.int()?)),
+                            ('u', value) => unsigned(value.int()?).to_string(),
                             ('c', value) => (value.int()? as u8 as char).to_string(),
                             ('f', value) => match most {
                                 Some(most) => format!("{:.*}", most, number(value)?),
-                                None => number(value)?.to_string(),
+                                None => format!("{:.6}", number(value)?),
                             },
                             ('s', value) => {
                                 let text = self.string(host, value)?;
                                 most.map_or(text.clone(), |most| text.chars().take(most).collect())
                             }
-                            (_, value) => value.int()?.to_string(),
+                            (_, value) => {
+                                let value = value.int()?;
+                                if plus && value >= 0 { format!("+{value}") } else { value.to_string() }
+                            }
                         };
+                        if zeros && !left && kind != 's' && text.starts_with(['-', '+']) {
+                            // The sign comes before the zeros.
+                            out.push_str(&text[..1]);
+                            let digits = width.saturating_sub(1);
+                            out.push_str(&format!("{:0>digits$}", &text[1..]));
+                            break;
+                        }
                         let missing = width.saturating_sub(text.chars().count());
                         let blanks = std::iter::repeat_n(if zeros && !left { '0' } else { ' ' }, missing);
                         if left {
@@ -634,6 +825,9 @@ impl Program {
                 Some(Node::Text(text)) => text,
                 _ => return Ok(obj.identity()),
             },
+            Value::Iter(obj, _) if matches!(host.state().store.node(obj), Some(Node::Text(_))) => {
+                &self.string(host, value)?
+            }
             other => return other.int(),
         };
         let mut hash = std::hash::DefaultHasher::new();
@@ -690,7 +884,9 @@ impl Program {
             return Ok(());
         }
         for value in going {
+            // What is in the tables is there for all maps.
             if let Value::Obj(obj) = *value
+                && obj.place() != Place::Fixed
                 && let Some(class) = self.class_of(host, obj)
                 && let Some(function) = self.destructors.get(&class)
             {
@@ -723,6 +919,12 @@ impl Program {
             _ => None,
         };
         self.destroy(host, going.as_slice())?;
+        if let Some(map) = host.state().store.own_map(obj) {
+            if at < map.entries.len() {
+                map.remove(at);
+            }
+            return Ok(());
+        }
         match host.state().store.node_mut(obj) {
             Some(Node::List { of, values }) if at < values.len() => {
                 inside = self.types.inside(*of);
@@ -753,7 +955,7 @@ impl Program {
         if let Value::Obj(obj) = on
             && let Some(class) = self.class_of(host, obj)
         {
-            if let Some(method) = self.find_method(class, name, args.len()) {
+            if let Some(method) = self.choose_method(host, class, name, args) {
                 return self.call_method(host, obj, method, args);
             }
             // Of a shared pointer.
@@ -858,7 +1060,8 @@ impl Program {
                 let empty = self.count(host, obj)? == 0;
                 return Ok(Value::Iter(obj, if empty { END } else { 0 }));
             }
-            Named::End => return Ok(Value::Iter(obj, END)),
+            Named::End | Named::BackBegin => return Ok(Value::Iter(obj, END)),
+            Named::BackEnd => return Ok(Value::Iter(obj, 0)),
             Named::Room | Named::Loaded => return Ok(Value::Null),
             Named::Text => return Ok(on),
             Named::Exists => {
@@ -996,7 +1199,11 @@ impl Program {
                         Value::Int(char) => (char as u8 as char).to_string(),
                         other => self.string(host, other)?,
                     };
-                    Ok(Value::Int(text.find(&what).map_or(-1, |i| i as i64)))
+                    let start = args.get(1).map_or(Ok(0), |v| v.int())?.max(0) as usize;
+                    // Places are counted in letters, as everywhere here.
+                    let from = text.char_indices().nth(start).map_or(text.len(), |(at, _)| at);
+                    let found = text[from..].find(&what).map(|at| text[..from + at].chars().count());
+                    Ok(Value::Int(found.map_or(-1, |at| at as i64)))
                 }
                 _ => fail(),
             },

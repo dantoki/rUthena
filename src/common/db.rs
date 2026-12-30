@@ -1,6 +1,6 @@
 //! Accounts, characters and script variables. All values are bound parameters.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -11,7 +11,7 @@ use rusthena_protocol::server::Character;
 use rusthena_script::{Value, VarRef, Vars};
 use serde_json::Value as Json;
 use sqlx::mysql::{MySqlConnection, MySqlPool, MySqlPoolOptions, MySqlRow};
-use sqlx::{MySql, QueryBuilder, Row};
+use sqlx::{MySql, MySqlExecutor, QueryBuilder, Row};
 use tracing::error;
 
 const WALK_SPEED: u16 = 150;
@@ -32,6 +32,41 @@ pub struct Secrets {
     pub pin_hash: Option<String>,
     pub birth_date: String,
 }
+
+/// Whose character it is.
+#[derive(Debug, Clone)]
+pub struct Owner {
+    pub character: u32,
+    pub group: u32,
+    pub account: Account,
+}
+
+/// What `@accinfo` shows.
+#[derive(Debug, Clone, Default)]
+pub struct AccountInfo {
+    pub id: u32,
+    pub name: String,
+    pub group: u32,
+    pub blocked: bool,
+    pub email: String,
+    pub birth_date: String,
+    pub last_ip: String,
+    pub logins: u32,
+    /// Unix time; zero if never.
+    pub last_login: u64,
+}
+
+/// Those of an account that nothing else needs, without a database.
+#[derive(Default)]
+struct More {
+    email: String,
+    last_ip: String,
+    logins: u32,
+    last_login: u64,
+}
+
+/// What an account without an address has.
+const NO_EMAIL: &str = "a@a.com";
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Taken {
@@ -65,13 +100,16 @@ pub struct Memory {
     accounts: HashMap<String, Account>,
     characters: HashMap<u32, Saved>,
     account_vars: HashMap<u32, Vars>,
-    game_masters: HashSet<u32>,
+    groups: HashMap<u32, u32>,
     server_vars: Vars,
     storage: HashMap<u32, Vec<Option<Stack>>>,
     records: HashMap<(String, u32), Arc<str>>,
     secrets: HashMap<u32, (Secrets, u32)>,
     /// When characters may be deleted.
     deletes: HashMap<u32, u64>,
+    /// Until when characters are banned.
+    bans: HashMap<u32, u64>,
+    more: HashMap<u32, More>,
     last_character: u32,
     web: HashMap<WebKey, (u32, Vec<u8>)>,
 }
@@ -115,15 +153,21 @@ impl Db {
         let mut connection = pool.acquire().await?.detach();
         ensure!(lock(&mut connection).await?, "another Rusthena server is using this database; stop it first");
         let task = tokio::spawn(async move {
+            let mut mine = true;
             loop {
                 tokio::time::sleep(Duration::from_secs(30)).await;
                 // Asking also keeps the connection from ending for being idle.
-                if sqlx::query("SELECT 1").execute(&mut connection).await.is_ok() {
+                let connected = sqlx::query("SELECT 1").execute(&mut connection).await.is_ok();
+                if connected && mine {
                     continue;
                 }
-                let Ok(new) = pool.acquire().await else { continue };
-                connection = new.detach();
-                if let Ok(false) = lock(&mut connection).await {
+                if !connected {
+                    let Ok(new) = pool.acquire().await else { continue };
+                    connection = new.detach();
+                }
+                let answer = lock(&mut connection).await;
+                mine = matches!(answer, Ok(true));
+                if let Ok(false) = answer {
                     error!("another Rusthena server started to use this database; stop one of them now");
                 }
             }
@@ -182,12 +226,156 @@ impl Db {
         }
     }
 
-    pub async fn logged_in(&self, account_id: u32) -> anyhow::Result<()> {
-        if let Self::MariaDb(pool) = self {
-            sqlx::query("UPDATE accounts SET last_login_at = CURRENT_TIMESTAMP WHERE id = ?")
-                .bind(account_id)
-                .execute(pool)
-                .await?;
+    /// Who owns the character with this name.
+    pub async fn owner(&self, character: &str) -> anyhow::Result<Option<Owner>> {
+        match self {
+            Self::MariaDb(pool) => {
+                let row =
+                    "SELECT c.id AS character_id, a.id, a.password_hash, a.male, a.blocked, a.banned_until, a.group_id
+                    FROM characters c JOIN accounts a ON a.id = c.account_id WHERE c.name = ?";
+                let row = sqlx::query(row).bind(character).fetch_optional(pool).await?;
+                row.map(|r| {
+                    let account = Account {
+                        id: r.try_get("id")?,
+                        password_hash: r.try_get("password_hash")?,
+                        male: r.try_get("male")?,
+                        blocked: r.try_get("blocked")?,
+                        banned_until: r.try_get("banned_until")?,
+                    };
+                    Ok(Owner { character: r.try_get("character_id")?, group: r.try_get("group_id")?, account })
+                })
+                .transpose()
+            }
+            Self::Memory(memory) => {
+                let memory = lock(memory);
+                let mut all = memory.characters.values().map(|s| &s.character);
+                let found = all.find(|c| c.name.eq_ignore_ascii_case(character.as_bytes()));
+                Ok(found.and_then(|c| {
+                    let account = memory.accounts.values().find(|a| a.id == c.account_id)?.clone();
+                    let group = memory.groups.get(&account.id).copied().unwrap_or(0);
+                    Some(Owner { character: c.id, group, account })
+                }))
+            }
+        }
+    }
+
+    pub async fn logged_in(&self, account_id: u32, address: &str) -> anyhow::Result<()> {
+        match self {
+            Self::MariaDb(pool) => {
+                let query = "UPDATE accounts SET last_login_at = CURRENT_TIMESTAMP, last_ip = ?, logins = logins + 1
+                    WHERE id = ?";
+                sqlx::query(query).bind(address).bind(account_id).execute(pool).await?;
+            }
+            Self::Memory(memory) => {
+                let mut memory = lock(memory);
+                let more = memory.more.entry(account_id).or_default();
+                (more.last_ip, more.last_login) = (address.to_owned(), crate::now());
+                more.logins += 1;
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn account_info(&self, id: u32) -> anyhow::Result<Option<AccountInfo>> {
+        let info = match self {
+            Self::MariaDb(pool) => {
+                let query = "SELECT id, name, group_id, blocked, email, birth_date, last_ip, logins,
+                    CAST(COALESCE(UNIX_TIMESTAMP(last_login_at), 0) AS UNSIGNED) AS last_login
+                    FROM accounts WHERE id = ?";
+                let rows = fetch(pool, query, id).await?;
+                let Some(r) = rows.first() else { return Ok(None) };
+                AccountInfo {
+                    id: r.try_get("id")?,
+                    name: r.try_get("name")?,
+                    group: r.try_get("group_id")?,
+                    blocked: r.try_get("blocked")?,
+                    email: r.try_get("email")?,
+                    birth_date: r.try_get("birth_date")?,
+                    last_ip: r.try_get("last_ip")?,
+                    logins: r.try_get("logins")?,
+                    last_login: r.try_get("last_login")?,
+                }
+            }
+            Self::Memory(memory) => {
+                let memory = lock(memory);
+                let Some((name, account)) = memory.accounts.iter().find(|(_, a)| a.id == id) else { return Ok(None) };
+                let mut info = AccountInfo { id, name: name.clone(), blocked: account.blocked, ..Default::default() };
+                info.group = memory.groups.get(&id).copied().unwrap_or(0);
+                info.birth_date = memory.secrets.get(&id).map(|s| s.0.birth_date.clone()).unwrap_or_default();
+                if let Some(more) = memory.more.get(&id) {
+                    info.email.clone_from(&more.email);
+                    info.last_ip.clone_from(&more.last_ip);
+                    (info.logins, info.last_login) = (more.logins, more.last_login);
+                }
+                info
+            }
+        };
+        let email = if info.email.is_empty() { NO_EMAIL.into() } else { info.email };
+        Ok(Some(AccountInfo { email, ..info }))
+    }
+
+    /// Changes the address of an account if the old one is right.
+    pub async fn change_email(&self, id: u32, old: &str, new: &str) -> anyhow::Result<bool> {
+        let info = self.account_info(id).await?;
+        if !info.is_some_and(|info| info.email.eq_ignore_ascii_case(old)) {
+            return Ok(false);
+        }
+        match self {
+            Self::MariaDb(pool) => {
+                let query = sqlx::query("UPDATE accounts SET email = ? WHERE id = ?");
+                query.bind(new).bind(id).execute(pool).await?;
+            }
+            Self::Memory(memory) => lock(memory).more.entry(id).or_default().email = new.to_owned(),
+        }
+        Ok(true)
+    }
+
+    /// Characters whose name is like this, where `%` stands for any letters
+    /// and `_` for one.
+    pub async fn characters_like(&self, pattern: &str, most: u32) -> anyhow::Result<Vec<Character>> {
+        match self {
+            Self::MariaDb(pool) => {
+                let query = sqlx::query("SELECT * FROM characters WHERE name LIKE ? ORDER BY id LIMIT ?");
+                let rows = query.bind(pattern).bind(most).fetch_all(pool).await?;
+                rows.iter().map(|r| Ok(from_row(r)?.character)).collect()
+            }
+            Self::Memory(memory) => {
+                let memory = lock(memory);
+                let pattern = pattern.to_lowercase().into_bytes();
+                let all = memory.characters.values().map(|s| &s.character);
+                let mut found: Vec<_> =
+                    all.filter(|c| is_like(&c.name.to_ascii_lowercase(), &pattern)).cloned().collect();
+                found.sort_by_key(|c| c.id);
+                found.truncate(most as usize);
+                Ok(found)
+            }
+        }
+    }
+
+    pub async fn is_male(&self, id: u32) -> anyhow::Result<bool> {
+        match self {
+            Self::MariaDb(pool) => {
+                let rows = fetch(pool, "SELECT male FROM accounts WHERE id = ?", id).await?;
+                Ok(rows.first().context("the account is gone")?.try_get("male")?)
+            }
+            Self::Memory(memory) => {
+                let memory = lock(memory);
+                Ok(memory.accounts.values().find(|a| a.id == id).context("the account is gone")?.male)
+            }
+        }
+    }
+
+    pub async fn set_male(&self, id: u32, male: bool) -> anyhow::Result<()> {
+        match self {
+            Self::MariaDb(pool) => {
+                let query = sqlx::query("UPDATE accounts SET male = ? WHERE id = ?");
+                query.bind(male).bind(id).execute(pool).await?;
+            }
+            Self::Memory(memory) => {
+                if let Some(account) = lock(memory).accounts.values_mut().find(|a| a.id == id) {
+                    account.male = male;
+                }
+            }
         }
         Ok(())
     }
@@ -207,6 +395,24 @@ impl Db {
             }
         }
         Ok(())
+    }
+
+    /// Whether the account or this character is kept out right now.
+    pub async fn is_banned(&self, account: u32, character: u32) -> anyhow::Result<bool> {
+        let (blocked, until) = match self {
+            Self::MariaDb(pool) => {
+                let rows = fetch(pool, "SELECT blocked, banned_until FROM accounts WHERE id = ?", account).await?;
+                let row = rows.first().context("the account is gone")?;
+                (row.try_get("blocked")?, row.try_get("banned_until")?)
+            }
+            Self::Memory(memory) => {
+                let memory = lock(memory);
+                let account = memory.accounts.values().find(|a| a.id == account);
+                account.map(|a| (a.blocked, a.banned_until)).context("the account is gone")?
+            }
+        };
+        let now = crate::now();
+        Ok(blocked || until > now || self.character_ban(character).await? > now)
     }
 
     pub async fn set_password(&self, id: u32, hash: &str) -> anyhow::Result<()> {
@@ -323,6 +529,30 @@ impl Db {
         Ok(())
     }
 
+    /// Until when the character may not play; zero if it may.
+    pub async fn character_ban(&self, character: u32) -> anyhow::Result<u64> {
+        match self {
+            Self::MariaDb(pool) => {
+                let rows = fetch(pool, "SELECT banned_until FROM characters WHERE id = ?", character).await?;
+                Ok(rows.first().map_or(Ok(0), |r| r.try_get("banned_until"))?)
+            }
+            Self::Memory(memory) => Ok(lock(memory).bans.get(&character).copied().unwrap_or(0)),
+        }
+    }
+
+    pub async fn ban_character(&self, character: u32, until: u64) -> anyhow::Result<()> {
+        match self {
+            Self::MariaDb(pool) => {
+                let query = sqlx::query("UPDATE characters SET banned_until = ? WHERE id = ?");
+                query.bind(until).bind(character).execute(pool).await?;
+            }
+            Self::Memory(memory) => {
+                lock(memory).bans.insert(character, until);
+            }
+        }
+        Ok(())
+    }
+
     pub async fn delete_character(&self, character: u32) -> anyhow::Result<()> {
         match self {
             // Items, skills, quests and variables go with it.
@@ -333,6 +563,7 @@ impl Db {
                 let memory = &mut *lock(memory);
                 memory.characters.remove(&character);
                 memory.deletes.remove(&character);
+                memory.bans.remove(&character);
             }
         }
         Ok(())
@@ -442,26 +673,22 @@ impl Db {
         Ok(text.map_or(Ok(false), |text| serde_json::from_str(&text).map(|data| mentions(&data, character)))?)
     }
 
-    /// Returns whether the account exists.
-    pub async fn set_game_master(&self, name: &str, on: bool) -> anyhow::Result<bool> {
+    /// What the account may do, as a group of `conf/groups.yml`. Returns
+    /// whether the account exists.
+    pub async fn set_group(&self, name: &str, group: u32) -> anyhow::Result<bool> {
         let Some(account) = self.account(name).await? else {
             return Ok(false);
         };
         match self {
             Self::MariaDb(pool) => {
-                sqlx::query("UPDATE accounts SET game_master = ? WHERE id = ?")
-                    .bind(on)
+                sqlx::query("UPDATE accounts SET group_id = ? WHERE id = ?")
+                    .bind(group)
                     .bind(account.id)
                     .execute(pool)
                     .await?;
             }
             Self::Memory(memory) => {
-                let list = &mut lock(memory).game_masters;
-                if on {
-                    list.insert(account.id)
-                } else {
-                    list.remove(&account.id)
-                };
+                lock(memory).groups.insert(account.id, group);
             }
         }
         Ok(true)
@@ -505,8 +732,8 @@ impl Db {
                 let c = &mut new.character;
                 let result = sqlx::query(
                     "INSERT INTO characters (account_id, slot, name, male, job, hp, max_hp, sp, max_sp, \
-                     status_points, hair_style, hair_color, map, x, y, home_map, home_x, home_y) \
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     status_points, hair_style, hair_color, map, x, y, home_map, home_x, home_y, \
+                     zeny) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 )
                 .bind(c.account_id)
                 .bind(c.slot)
@@ -526,6 +753,7 @@ impl Db {
                 .bind(&new.home_map)
                 .bind(new.home.x)
                 .bind(new.home.y)
+                .bind(c.zeny)
                 .execute(&mut *tx)
                 .await;
                 match result {
@@ -561,33 +789,27 @@ impl Db {
 
     /// Everything about one character.
     pub async fn load(&self, account_id: u32, slot: u8) -> anyhow::Result<Option<Saved>> {
-        let list = self.characters(account_id).await?;
-        let Some(mut saved) = list.into_iter().find(|s| s.character.slot == slot) else {
-            return Ok(None);
-        };
-        let id = saved.character.id;
         match self {
             Self::MariaDb(pool) => {
-                saved.inventory = load_items(pool, INVENTORY, id).await?;
-                saved.cart = load_items(pool, CART, id).await?;
-                saved.storage = load_items(pool, STORAGE, account_id).await?;
-                let skills = fetch(pool, "SELECT * FROM skills WHERE character_id = ? ORDER BY skill", id).await?;
-                saved.skills = skills.iter().map(skill_from).collect::<sqlx::Result<_>>()?;
-                let quests = fetch(pool, "SELECT * FROM quests WHERE character_id = ? ORDER BY quest", id).await?;
-                saved.quests = quests.iter().map(quest_from).collect::<sqlx::Result<_>>()?;
-                saved.vars = load_vars(pool, "character_variables", id).await?;
-                saved.account_vars = load_vars(pool, "account_variables", account_id).await?;
-                let account = fetch(pool, "SELECT game_master FROM accounts WHERE id = ?", account_id).await?;
-                saved.game_master = account.first().map_or(Ok(false), |r| r.try_get("game_master"))?;
+                // One view of everything: a save in between must not mix the
+                // zeny from before it with the items from after it.
+                let mut tx = pool.begin().await?;
+                let saved = load_player(&mut tx, account_id, slot).await?;
+                tx.commit().await?;
+                Ok(saved)
             }
             Self::Memory(memory) => {
                 let memory = lock(memory);
+                let ours = |s: &&Saved| (s.character.account_id, s.character.slot) == (account_id, slot);
+                let Some(mut saved) = memory.characters.values().find(ours).cloned() else {
+                    return Ok(None);
+                };
                 saved.account_vars = memory.account_vars.get(&account_id).cloned().unwrap_or_default();
                 saved.storage = memory.storage.get(&account_id).cloned().unwrap_or_default();
-                saved.game_master = memory.game_masters.contains(&account_id);
+                saved.group = memory.groups.get(&account_id).copied().unwrap_or(0);
+                Ok(Some(saved))
             }
         }
-        Ok(Some(saved))
     }
 
     /// Writes players and records, all of it or nothing. `known` holds what the
@@ -668,6 +890,18 @@ impl Db {
         }
     }
 
+    /// Runs what a script of the owner asks for. Every value comes as text.
+    pub async fn query(&self, text: String) -> anyhow::Result<Vec<Vec<Option<String>>>> {
+        const MOST: usize = 10_000;
+        let Self::MariaDb(pool) = self else { anyhow::bail!("this needs MariaDB; the server runs without a database") };
+        let rows = sqlx::raw_sql(sqlx::AssertSqlSafe(text)).fetch_all(pool).await?;
+        let value = |row: &MySqlRow, at: usize| {
+            let bytes = row.try_get_unchecked::<Option<Vec<u8>>, _>(at)?;
+            anyhow::Ok(bytes.map(|b| String::from_utf8_lossy(&b).into_owned()))
+        };
+        rows.iter().take(MOST).map(|row| (0..row.len()).map(|at| value(row, at)).collect()).collect()
+    }
+
     pub async fn server_vars(&self) -> anyhow::Result<Vars> {
         match self {
             Self::MariaDb(pool) => load_vars(pool, "server_variables", 0).await,
@@ -699,11 +933,41 @@ fn mentions(data: &Json, character: u32) -> bool {
     }
 }
 
+/// `LIKE` of SQL.
+fn is_like(text: &[u8], pattern: &[u8]) -> bool {
+    match pattern {
+        [] => text.is_empty(),
+        [b'%', rest @ ..] => (0..=text.len()).any(|at| is_like(&text[at..], rest)),
+        [one, rest @ ..] => text.first().is_some_and(|c| c == one || *one == b'_') && is_like(&text[1..], rest),
+    }
+}
+
 /// Rows per statement, well below the limit of 65,535 values.
 pub const ROWS: usize = 1000;
 
-async fn fetch(pool: &MySqlPool, query: &'static str, id: u32) -> sqlx::Result<Vec<MySqlRow>> {
-    sqlx::query(query).bind(id).fetch_all(pool).await
+async fn fetch(db: impl MySqlExecutor<'_>, query: &'static str, id: u32) -> sqlx::Result<Vec<MySqlRow>> {
+    sqlx::query(query).bind(id).fetch_all(db).await
+}
+
+async fn load_player(db: &mut MySqlConnection, account_id: u32, slot: u8) -> anyhow::Result<Option<Saved>> {
+    let query = sqlx::query("SELECT * FROM characters WHERE account_id = ? AND slot = ?");
+    let Some(row) = query.bind(account_id).bind(slot).fetch_optional(&mut *db).await? else {
+        return Ok(None);
+    };
+    let mut saved = from_row(&row)?;
+    let id = saved.character.id;
+    saved.inventory = load_items(&mut *db, INVENTORY, id).await?;
+    saved.cart = load_items(&mut *db, CART, id).await?;
+    saved.storage = load_items(&mut *db, STORAGE, account_id).await?;
+    let skills = fetch(&mut *db, "SELECT * FROM skills WHERE character_id = ? ORDER BY skill", id).await?;
+    saved.skills = skills.iter().map(skill_from).collect::<sqlx::Result<_>>()?;
+    let quests = fetch(&mut *db, "SELECT * FROM quests WHERE character_id = ? ORDER BY quest", id).await?;
+    saved.quests = quests.iter().map(quest_from).collect::<sqlx::Result<_>>()?;
+    saved.vars = load_vars(&mut *db, "character_variables", id).await?;
+    saved.account_vars = load_vars(&mut *db, "account_variables", account_id).await?;
+    let account = fetch(&mut *db, "SELECT group_id FROM accounts WHERE id = ?", account_id).await?;
+    saved.group = account.first().map_or(Ok(0), |r| r.try_get("group_id"))?;
+    Ok(Some(saved))
 }
 
 pub async fn save_player(tx: &mut MySqlConnection, new: &Saved, old: Option<&Saved>) -> anyhow::Result<()> {
@@ -823,11 +1087,11 @@ const INVENTORY: Items = ("inventory", "character_id");
 const CART: Items = ("cart", "character_id");
 pub const STORAGE: Items = ("storage", "account_id");
 
-async fn load_items(pool: &MySqlPool, (table, owner): Items, id: u32) -> anyhow::Result<Vec<Option<Stack>>> {
+async fn load_items(db: impl MySqlExecutor<'_>, (table, owner): Items, id: u32) -> anyhow::Result<Vec<Option<Stack>>> {
     let mut query = QueryBuilder::<MySql>::new("SELECT * FROM ");
     query.push(table).push(" WHERE ").push(owner).push(" = ").push_bind(id).push(" ORDER BY slot");
     let mut items = Vec::new();
-    for row in query.build().fetch_all(pool).await? {
+    for row in query.build().fetch_all(db).await? {
         items.resize(usize::from(row.try_get::<u16, _>("slot")?), None);
         items.push(Some(stack_from(&row)?));
     }
@@ -967,11 +1231,11 @@ pub async fn save_vars(
     Ok(())
 }
 
-async fn load_vars(pool: &MySqlPool, table: &'static str, owner: u32) -> anyhow::Result<Vars> {
+async fn load_vars(db: impl MySqlExecutor<'_>, table: &'static str, owner: u32) -> anyhow::Result<Vars> {
     let mut query = QueryBuilder::<MySql>::new("SELECT name, idx, number, text FROM ");
     query.push(table).push(" WHERE owner = ").push_bind(owner);
     let mut vars = Vars::default();
-    for row in query.build().fetch_all(pool).await? {
+    for row in query.build().fetch_all(db).await? {
         let (name, index): (String, u32) = (row.try_get("name")?, row.try_get("idx")?);
         let value = match row.try_get::<Option<i64>, _>("number")? {
             Some(number) => Value::Int(number),

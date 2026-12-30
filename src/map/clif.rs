@@ -167,11 +167,21 @@ pub struct ClientLink {
     route: Arc<AtomicUsize>,
     closed: Arc<AtomicBool>,
     stays: Arc<AtomicBool>,
+    address: Option<std::net::IpAddr>,
 }
 
 impl ClientLink {
     pub fn new(connection: u64, outbox: Outbox) -> Self {
-        Self { connection, outbox, route: Arc::default(), closed: Arc::default(), stays: Arc::default() }
+        Self { connection, outbox, route: Arc::default(), closed: Arc::default(), stays: Arc::default(), address: None }
+    }
+
+    /// Notes where the client is.
+    pub fn at(self, address: std::net::IpAddr) -> Self {
+        Self { address: Some(address), ..self }
+    }
+
+    pub fn address(&self) -> Option<std::net::IpAddr> {
+        self.address
     }
 
     pub fn route(&self) -> usize {

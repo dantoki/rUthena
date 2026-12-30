@@ -11,12 +11,16 @@ use rusthena_script::vm::Args;
 use rusthena_script::{Flow, Host, Program, Scope, Symbol, Thread, Value, VarRef, Vars};
 use tracing::{debug, warn};
 
+use crate::copies::Changes;
 use crate::map::{Effect, Map, NpcChange, Order};
 use crate::mob::{Monster, Wave};
 use crate::npc::{NOWHERE, Npc, shown_name};
+use crate::patterns::{PatternChange, count_groups};
 use crate::pc::{Player, Stack, pickup_failed};
+use crate::rules::command::{BY_SCRIPT, FOR_PLAYER, Goal};
 use crate::status::{self, PLACES};
 use crate::talk::{Event, Menu, Wait, is_real};
+use crate::waiting::{Joining, PATIENCE, Question, Who};
 
 macro_rules! commands {
     ($($name:ident $(= $alias:literal)*),* $(,)?) => {
@@ -49,7 +53,7 @@ commands! {
     // NPCs
     strnpcinfo, getnpcid, npctalk, unittalk, enablenpc, disablenpc, hideonnpc, hideoffnpc,
     cloakonnpc, cloakoffnpc, cloakonnpcself, cloakoffnpcself, isnpccloaked, getvariableofnpc,
-    setnpcdisplay, movenpc, unloadnpc, flagemblem,
+    setnpcdisplay, movenpc, unloadnpc, duplicate, duplicate_dynamic, flagemblem,
     donpcevent, doevent, initnpctimer, startnpctimer, stopnpctimer, getnpctimer, setnpctimer, attachnpctimer,
     detachnpctimer,
     // monsters
@@ -60,9 +64,9 @@ commands! {
     checkcell, getfreecell,
     announce, mapannounce, areaannounce, viewpoint, viewpointmap, emotion, pushpc, jobcanentermap, specialeffect, specialeffect2, soundeffect, soundeffectall,
     // instances
-    instance_npcname, instance_announce, getinstancevar, setinstancevar,
+    instance_npcname, instance_announce, getinstancevar = "getvariableofinstance", setinstancevar,
     // the server
-    getbattleflag, checkre, atcommand = "charcommand",
+    getbattleflag, checkre, atcommand = "charcommand", useatcmd,
     // Done by the imported rules. Without them the answer is 0.
     later = "getskilllv" = "getpartyname" = "getguildname" = "getpartnerid" = "getchildid" = "getmotherid"
         = "getfatherid" = "is_guild_leader" = "getgdskilllv" = "basicskillcheck" = "getguildmaster"
@@ -77,18 +81,72 @@ commands! {
         = "showscript" = "showdigit" = "enable_items" = "disable_items" = "misceffect" = "resetskill"
         = "setcell" = "setwall" = "delwall" = "camerainfo" = "opentips" = "macro_detector" = "stopeffect"
         = "removespecialeffect" = "partybooking" = "delcell" = "getcastledata" = "getcastlename"
-        = "instance_check_party" = "instance_check_guild" = "instance_id",
-    // Only for looks, or about things that do not exist yet; leaving them
-    // out changes nothing for the player.
-    nothing = "setunittitle" = "npcskill" = "npcskilleffect" = "questinfo" = "questinfo_refresh"
-        = "waitingroom" = "delwaitingroom" = "enablewaitingroomevent" = "disablewaitingroomevent" = "logmes"
-        = "npcspeed" = "npcstop" = "npcwalkto" = "enable_command" = "disable_command" = "ignoretimeout"
-        = "ignoretimer" = "cloakrefresh" = "initnpcwalk" = "unitstopwalk" = "unitstopattack"
-        = "getwaitingroomstate" = "skilleffect",
+        = "instance_check_party" = "instance_check_guild" = "instance_id" = "setunittitle" = "npcskill"
+        = "npcskilleffect" = "questinfo" = "questinfo_refresh" = "waitingroom" = "delwaitingroom"
+        = "enablewaitingroomevent" = "disablewaitingroomevent" = "logmes" = "npcspeed" = "npcstop" = "npcwalkto"
+        = "ignoretimeout" = "unitstopwalk" = "unitstopattack" = "getwaitingroomstate" = "skilleffect",
+    enable_command, disable_command,
+    // Scripts that wait, and the rest that needs more than the rules.
+    awake, addrid, progressbar_npc, query_sql = "query_logsql", escape_sql, md5, preg_match, getcharip, is_function,
+    defpattern, activatepset, deactivatepset, deletepset,
     debugmes = "errormes",
 }
 
 impl Kind {
+    /// The rules, if there are any, know more about these than we do here.
+    fn is_simple(self) -> bool {
+        use Kind::*;
+        matches!(
+            self,
+            later
+                | callshop
+                | getunitdata
+                | setunitdata
+                | getmonsterinfo
+                | strmobinfo
+                | setlook
+                | getlook
+                | recovery
+                | getgmlevel
+                | unitkill
+                | jobcanentermap
+                | jobname
+                | roclass
+                | eaclass
+                | delitem
+                | getitem
+                | getitem2
+                | countitem
+                | checkweight
+                | checkweight2
+                | getinventorylist
+                | jobchange
+                | resetstatus
+                | statusup
+                | statusup2
+                | getexp
+                | getequipid
+                | getequipname
+                | getequipisequiped
+                | getequiprefinerycnt
+                | getequipweaponlv
+                | getequipisenableref
+                | getequipcardcnt
+                | getequipcardid
+                | isequipped
+                | isequippedcnt
+                | nude
+                | delequip
+                | getitemname
+                | getitemslots
+                | getiteminfo
+                | getmapxy
+                | savepoint
+                | getsavepoint
+                | summon
+        )
+    }
+
     /// A mistake in these changes nothing a player could profit from.
     fn is_harmless(self) -> bool {
         use Kind::*;
@@ -116,6 +174,47 @@ impl Kind {
                 | startnpctimer
                 | stopnpctimer
                 | setnpctimer
+                | announce
+                | mapannounce
+                | areaannounce
+                | instance_announce
+                | getareausers
+                | checkcell
+                | getfreecell
+                | getmapflag
+                | setmapflag
+                | removemapflag
+                | monster
+                | areamonster
+                | killmonster
+                | killmonsterall
+                | mobcount
+                | warp
+                | mapwarp
+                | areawarp
+                | strcharinfo
+                | readparam
+                | isdead
+                | dispbottom
+                | message
+                | mes
+                | mesf
+                | mesitemlink
+                | mesitemicon
+                | cutin
+                | clear
+                | heal
+                | percentheal
+                | itemheal
+                | soundeffect
+                | soundeffectall
+                | donpcevent
+                | doevent
+                | addtimer
+                | deltimer
+                | attachnpctimer
+                | detachnpctimer
+                | unloadnpc
         )
     }
 }
@@ -123,6 +222,12 @@ impl Kind {
 /// Whether scripts can use this command.
 pub fn is_known(name: Symbol) -> bool {
     KINDS.contains_key(&name) || rusthena_script::builtins::names().any(|n| n == name)
+}
+
+/// Whether this part of the server runs it, whatever the rules have.
+#[cfg(test)]
+pub(crate) fn is_own(name: Symbol) -> bool {
+    KINDS.get(&name).is_some_and(|kind| !kind.is_simple()) || !KINDS.contains_key(&name) && is_known(name)
 }
 
 /// The first command of a script that does not work yet.
@@ -143,6 +248,8 @@ pub(crate) struct ScriptHost<'a> {
     pub npc: Arc<Npc>,
     pub wait: Wait,
     pub dialogue: bool,
+    /// How often the command has been sent on from map to map.
+    pub hops: u8,
 }
 
 const BC_MAP: i64 = 1;
@@ -150,6 +257,8 @@ const BC_AREA: i64 = 2;
 const BC_SELF: i64 = 3;
 /// A `send_target` of rAthena, not to be mixed up with `bc_self`.
 const SELF: i64 = 24;
+/// The answer of a command that leaves this case to the rules.
+const ASK_RULES: &str = "only the rules know this";
 const NO_PLAYER: &str = "no player is attached";
 
 fn cell(v: i64) -> u16 {
@@ -219,6 +328,19 @@ impl Host for ScriptHost<'_> {
         Ok(())
     }
 
+    fn set_of(&mut self, character: i64, var: VarRef, value: Value) -> Result<(), String> {
+        let found = u32::try_from(character).ok().and_then(|id| self.map.game.online_by_id(id));
+        let account = found.ok_or_else(|| format!("there is no player {character}"))?;
+        if !self.map.players.contains_key(&account) {
+            self.map.effects.extend(crate::errand::set_elsewhere(self, account, var, value));
+            return Ok(());
+        }
+        let before = self.player.replace(account);
+        let result = self.set(var, value);
+        self.player = before;
+        result
+    }
+
     fn array_len(&mut self, var: VarRef) -> u32 {
         let player = self.player.and_then(|id| self.map.players.get(&id));
         match var.scope {
@@ -234,8 +356,7 @@ impl Host for ScriptHost<'_> {
     }
 
     fn command(&mut self, thread: &mut Thread, name: Symbol, args: Args) -> Result<Flow, String> {
-        let known =
-            KINDS.get(&name).filter(|k| !matches!(k, Kind::later | Kind::callshop) || !self.map.has_rule_command(name));
+        let known = KINDS.get(&name).filter(|k| !k.is_simple() || !self.map.has_rule_command(name));
         let Some(kind) = known else {
             if self.map.plugins.set().is_some_and(|s| s.script_command(&name.name()).is_some()) {
                 let values = args.0.iter().map(|v| thread.value(self, v)).collect::<Result<_, _>>()?;
@@ -243,30 +364,49 @@ impl Host for ScriptHost<'_> {
                 return answer.unwrap_or(Ok(Value::Int(0))).map(Flow::Value);
             }
             if self.map.has_rule_command(name) {
-                return self.rule_command(thread, name, &args);
+                if let Some(goal) = self.other_map(thread, name, &args.0)
+                    && self.send_on(thread, name, &args.0, goal)?
+                {
+                    return Ok(Flow::Value(Value::Int(1)));
+                }
+                let result = self.rule_command(thread, name, &args);
+                self.repeat(thread, name, &args.0)?;
+                return match self.map.elsewhere.take() {
+                    Some(id) => {
+                        let sent = self.send_on(thread, name, &args.0, Goal::Player(id))?;
+                        Ok(Flow::Value(Value::Int(sent.into())))
+                    }
+                    None => result,
+                };
             }
             return Err("this command is not supported yet".into());
         };
         let (kind, line) = (*kind, thread.line());
-        match self.run(kind, thread, &args) {
+        let result = self.run(kind, thread, &args);
+        if let Some(id) = self.map.elsewhere.take() {
+            self.send_on(thread, name, &args.0, Goal::Player(id))?;
+            return Ok(Flow::Value(Value::Int(0)));
+        }
+        match result {
             // The rules may know what to do without it.
-            Err(e) if e.ends_with(" is missing") && self.map.has_rule_command(name) => {
+            Err(e) if (e.ends_with(" is missing") || e == ASK_RULES) && self.map.has_rule_command(name) => {
                 self.rule_command(thread, name, &args)
             }
             // rAthena reports these and carries on, and its scripts rely on it.
-            Err(e) if kind.is_harmless() && e != NO_PLAYER => {
+            Err(e) if kind.is_harmless() => {
                 let problem = format!("{} line {line}: {}: {e}", thread.program.name, name.name());
                 if self.map.game.note_problem(&problem) {
                     debug!("{problem}");
                 }
-                Ok(Flow::Value(Value::Int(0)))
+                let texts = matches!(kind, Kind::strcharinfo | Kind::mesitemlink | Kind::mesitemicon);
+                Ok(Flow::Value(if texts { Value::text("") } else { Value::Int(0) }))
             }
             other => other,
         }
     }
 
     fn function(&self, name: Symbol) -> Option<Arc<Program>> {
-        self.map.game.data.npcs.functions.get(&name).cloned()
+        self.map.game.function(&name)
     }
 }
 
@@ -338,7 +478,14 @@ impl ScriptHost<'_> {
                 id => players.find(|p| i64::from(p.saved.character.id) == id || i64::from(p.id()) == id),
             },
         };
-        found.map(Player::id).ok_or_else(|| format!("there is no player {} on this map", wanted.as_text()))
+        if let Some(found) = found {
+            return Ok(found.id());
+        }
+        self.map.elsewhere = match &wanted {
+            Value::Str(name) => self.map.game.online_named(name.as_bytes(), false),
+            id => self.map.game.online_by_id(count(id.as_int())),
+        };
+        Err(format!("there is no player {} on this map", wanted.as_text()))
     }
 
     fn item(&mut self, t: &Thread, args: &Args, n: usize) -> Result<Arc<Item>, String> {
@@ -442,7 +589,6 @@ impl ScriptHost<'_> {
         }
         let npc = self.npc.id;
         self.send(play::menu(npc, shown.join(":").as_bytes()))?;
-        self.dialogue = true;
         self.wait = Wait::Menu(Menu { choices, prompt });
         Ok(Flow::Wait)
     }
@@ -478,6 +624,50 @@ impl ScriptHost<'_> {
         Ok(())
     }
 
+    /// A color, which scripts write as a number or as a text like "0xFF0000".
+    fn color_at(&mut self, t: &Thread, args: &Args, n: usize) -> Result<i64, String> {
+        let Some(raw) = args.raw(n) else { return Ok(0) };
+        Ok(match t.value(self, raw)? {
+            Value::Str(text) => rusthena_script::value::parse_based(&text, 0),
+            other => other.as_int(),
+        })
+    }
+
+    /// Where monsters are to appear: negative numbers mean next to the player.
+    fn spawn_area(
+        &mut self,
+        t: &Thread,
+        args: &Args,
+        n: usize,
+        corners: usize,
+        map: &str,
+    ) -> Result<(Pos, Pos), String> {
+        let near = t.int(self, args, n)? < 0 || t.int(self, args, n + 1)? < 0;
+        if near
+            && map == self.map.name
+            && let Ok(player) = self.attached()
+        {
+            let pos = player.pos();
+            let low = Pos::new(pos.x.saturating_sub(1), pos.y.saturating_sub(1));
+            return Ok((low, Pos::new(pos.x + 1, pos.y + 1)));
+        }
+        if corners == 2 {
+            return self.area_at(t, args, n);
+        }
+        let pos = self.pos_at(t, args, n)?;
+        Ok((pos, pos))
+    }
+
+    /// Whether only the rules know all of this: a random monster, or one with
+    /// a size or a behaviour of its own.
+    fn asks_much(&mut self, t: &Thread, args: &Args, map: &str, mob: usize) -> Result<bool, String> {
+        if map != self.map.name || !self.map.has_rules() {
+            return Ok(false);
+        }
+        let random = args.raw(mob).map(|raw| t.value(self, raw)).transpose()?.is_some_and(|v| v.as_int() < 0);
+        Ok(random || t.int_or(self, args, mob + 3, 0)? != 0 || t.int_or(self, args, mob + 4, 0)? != 0)
+    }
+
     fn announce(
         &mut self,
         t: &Thread,
@@ -488,7 +678,7 @@ impl ScriptHost<'_> {
     ) -> Result<(), String> {
         let message = t.text(self, args, n)?;
         let flag = t.int_or(self, args, n + 1, 0)?;
-        let color = t.int_or(self, args, n + 2, 0)?;
+        let color = self.color_at(t, args, n + 2)?;
         let size = t.int_or(self, args, n + 4, 12)?;
         let packet = if color != 0 {
             play::announce_colored(message.as_bytes(), color as u32, cell(size))
@@ -498,12 +688,7 @@ impl ScriptHost<'_> {
         if let Some(map) = map {
             match area {
                 None => self.order(map, Order::Show(packet)),
-                // Like all commands about an area, only on the own map.
-                Some((a, b)) if map == self.map.name => {
-                    let inside = |p: &&Player| (a.x..=b.x).contains(&p.pos().x) && (a.y..=b.y).contains(&p.pos().y);
-                    self.map.players.values().filter(inside).for_each(|p| p.send(packet.clone()));
-                }
-                Some(_) => return Err("the area is on another map".into()),
+                Some(area) => self.order(map, Order::ShowIn(area, packet)),
             }
             return Ok(());
         }
@@ -533,12 +718,17 @@ impl ScriptHost<'_> {
     ) -> Result<(), String> {
         let mob = mob.ok_or("the monster does not exist")?;
         let event = Some(event).filter(|e| e.contains("::")).map(Arc::from);
-        let wave = Wave { name: shown_name(name, &mob), mob, count, area, event };
-        if map != self.map.name {
+        let mut wave = Wave { name: shown_name(name, &mob), mob, count, area, event, first_id: None };
+        let ids = if map == self.map.name {
+            self.map.add_wave(&wave, self.now)
+        } else {
+            // The script wants to know them before they are there.
+            let count = count.min(crate::mob::MOST_AT_ONCE);
+            let first = self.map.game.new_ids(count);
+            wave.first_id = Some(first);
             self.map.effects.push(Effect::Order { map, order: Order::Monsters(wave) });
-            return Ok(());
-        }
-        let ids = self.map.add_wave(&wave, self.now);
+            (first..first + count).collect()
+        };
         for (i, id) in (0..).zip(&ids) {
             t.write(self, VarRef::named("$@mobid", i, 0), Value::Int((*id).into()))?;
         }
@@ -561,12 +751,53 @@ impl ScriptHost<'_> {
                 (name.to_owned(), pos)
             }
         };
-        self.map.effects.push(Effect::Warp { account_id: id, map, pos });
+        self.map.warp(id, map, pos);
         Ok(())
     }
 
     /// `(npc, attach)` from the arguments of the timer commands, which take
     /// either, both or none.
+    /// `addrid`: others run the rest of the script as well.
+    fn add_players(&mut self, t: &Thread, args: &Args) -> Result<Flow, String> {
+        let kind = t.int(self, args, 0)?;
+        let idle = t.int_or(self, args, 1, 0)? != 0;
+        let mut maps: Vec<String> = Vec::new();
+        let everyone = |who| (who, true);
+        let group = |host: &mut Self| t.int(host, args, 2).map(count);
+        let (who, all) = match kind {
+            0 => everyone(Who::All),
+            1 => (Who::All, false),
+            2 => everyone(Who::Party(group(self)?)),
+            3 => everyone(Who::Guild(group(self)?)),
+            4 => {
+                let mut at = |n| t.int(self, args, n).map(cell);
+                (Who::Area(Pos::new(at(2)?, at(3)?), Pos::new(at(4)?, at(5)?)), false)
+            }
+            5 => {
+                maps.push(self.known_map(t, args, 2)?);
+                (Who::All, false)
+            }
+            6 => everyone(Who::Side(group(self)?)),
+            7 => everyone(Who::Clan(group(self)?)),
+            id => everyone(Who::Player(count(id))),
+        };
+        if matches!(who, Who::Party(0) | Who::Guild(0) | Who::Side(0) | Who::Clan(0)) {
+            return Ok(Flow::Value(Value::Int(0)));
+        }
+        if all {
+            maps = self.map.game.crowded().into_iter().map(|(map, _)| map).collect();
+        } else if maps.is_empty() {
+            maps.push(self.map.name.clone());
+        }
+        let (program, place) = t.place();
+        let joining = Joining { npc: self.npc.clone(), program, place, who, except: self.player, idle };
+        for map in maps {
+            self.order(map, Order::Join(Box::new(joining.clone())));
+        }
+        // Without a player, the script ends for the NPC itself.
+        Ok(if self.player.is_none() { Flow::End } else { Flow::Value(Value::Int(1)) })
+    }
+
     fn timer_args(&mut self, t: &Thread, args: &Args) -> Result<Arc<Npc>, String> {
         let first = args.raw(0).cloned().map(|v| t.value(self, &v)).transpose()?;
         match first {
@@ -640,12 +871,11 @@ impl ScriptHost<'_> {
                 let min = t.int_or(self, args, 1, 0)?;
                 let max = t.int_or(self, args, 2, i32::MAX.into())?;
                 self.send(if var.text { play::ask_text(npc_id) } else { play::ask_number(npc_id) })?;
-                self.dialogue = true;
                 self.wait = Wait::Input { var, min, max };
                 return Ok(Flow::Wait);
             }
             progressbar => {
-                let color = rusthena_script::value::parse_int(&t.text(self, args, 0)?);
+                let color = self.color_at(t, args, 0)?;
                 let seconds = t.int(self, args, 1)?.clamp(0, 3600) as u64;
                 self.send(play::progress_bar(color as u32, seconds as u32))?;
                 self.wait = Wait::Until { due: now + seconds * 1000, bar: true };
@@ -657,7 +887,11 @@ impl ScriptHost<'_> {
                 Value::Int(0)
             }
             sleep | sleep2 => {
-                let due = now + t.int(self, args, 0)?.max(0) as u64;
+                let wait = t.int(self, args, 0)?;
+                if wait <= 0 {
+                    return Ok(Flow::Value(Value::Int(0)));
+                }
+                let due = now + wait as u64;
                 self.wait = if kind == sleep { Wait::Alone { due } } else { Wait::Until { due, bar: false } };
                 if kind == sleep {
                     self.player = None;
@@ -679,7 +913,14 @@ impl ScriptHost<'_> {
                 if matches!(what, 1 | 2) && self.map.has_rules() {
                     return self.rule_command(t, Symbol::new("strcharinfo"), args);
                 }
-                let id = self.who(t, args, 1)?;
+                let id = match self.who(t, args, 1) {
+                    Ok(id) => id,
+                    Err(e) => {
+                        let other = self.map.elsewhere.take().and_then(|id| game.online(id)).ok_or(e)?;
+                        let value = if what == 3 { text(other.map.as_bytes()) } else { text(&other.name) };
+                        return Ok(Flow::Value(value));
+                    }
+                };
                 let c = &self.map.players[&id].saved.character;
                 match what {
                     0 => text(&c.name),
@@ -700,7 +941,15 @@ impl ScriptHost<'_> {
                         3 => id.into(),
                         _ => 0,
                     }),
-                    Err(_) => Value::Int(0),
+                    Err(_) => {
+                        let id = self.map.elsewhere.take();
+                        let other = id.and_then(|id| Some((id, game.online(id)?.character)));
+                        Value::Int(other.map_or(0, |(id, character)| match what {
+                            0 => character.into(),
+                            3 => id.into(),
+                            _ => 0,
+                        }))
+                    }
                 }
             }
             rid2name => {
@@ -709,7 +958,8 @@ impl ScriptHost<'_> {
                 let player = map.players.get(&id).map(|p| text(&p.saved.character.name));
                 let npc = || map.game.npc(id).map(|n| Value::text(&n.shown));
                 let mob = || map.monsters.get(&id).map(|m| Value::text(&m.name));
-                player.or_else(npc).or_else(mob).unwrap_or(Value::text(""))
+                let other = || map.game.online(id).map(|o| text(&o.name));
+                player.or_else(npc).or_else(mob).or_else(other).unwrap_or(Value::text(""))
             }
             playerattached => Value::Int(self.id().unwrap_or(0).into()),
             attachrid => {
@@ -729,7 +979,7 @@ impl ScriptHost<'_> {
             }
             isloggedin => {
                 let id = count(t.int(self, args, 0)?);
-                Value::Int(self.map.players.contains_key(&id).into())
+                Value::Int((self.map.players.contains_key(&id) || game.online(id).is_some()).into())
             }
             isdead => {
                 let id = self.who(t, args, 0)?;
@@ -741,7 +991,8 @@ impl ScriptHost<'_> {
                     _ => count(t.int(self, args, 0)?),
                 };
                 let who = self.who(t, args, 1)?;
-                Value::Int(param_of(data, &self.map.players[&who], id).unwrap_or(0))
+                let known = param_of(data, &self.map.players[&who], id);
+                Value::Int(known.or_else(|| self.map.rule_param(who, id)).unwrap_or(0))
             }
             warp => {
                 let (map, pos) = (t.text(self, args, 0)?, self.pos_at(t, args, 1)?);
@@ -898,7 +1149,7 @@ impl ScriptHost<'_> {
             }
             getgmlevel => {
                 let id = self.who(t, args, 0)?;
-                Value::Int(if self.map.players[&id].saved.game_master { 99 } else { 0 })
+                Value::Int(self.map.players[&id].saved.group.into())
             }
             getbaseexp_ratio | getjobexp_ratio => {
                 let percent = t.int(self, args, 0)?;
@@ -1036,7 +1287,7 @@ impl ScriptHost<'_> {
                 let Some(program) = item.script.program(&item.aegis, &data.names) else {
                     return Ok(Flow::Value(Value::Int(0)));
                 };
-                t.enter(self, program, 0, vec![])?;
+                t.enter_apart(self, program)?;
                 return Ok(Flow::Call);
             }
             getitemname => match self.item(t, args, 0) {
@@ -1156,7 +1407,10 @@ impl ScriptHost<'_> {
 
             // NPCs
             strnpcinfo => {
-                let npc = self.npc.clone();
+                let npc = match count(t.int_or(self, args, 1, 0)?) {
+                    0 => self.npc.clone(),
+                    id => game.npc(id).ok_or("no such NPC")?,
+                };
                 Value::text(match t.int(self, args, 0)? {
                     0 => npc.shown.as_str(),
                     1 => npc.visible_name(),
@@ -1270,8 +1524,41 @@ impl ScriptHost<'_> {
             }
             unloadnpc => {
                 let npc = self.npc_at(t, args, 0)?;
-                self.change(&npc, NpcChange::Remove);
+                // The original does not allow this either.
+                if npc.id == self.npc.id {
+                    return Err(format!("{} cannot take itself away", npc.name));
+                }
+                self.map.unload_npc(&npc.name);
                 Value::Int(0)
+            }
+            duplicate => {
+                let source = self.npc_at(t, args, 0)?;
+                let map = self.known_map(t, args, 1)?;
+                let (x, y) = (t.int(self, args, 2)?, t.int(self, args, 3)?);
+                let outside = || format!("{x} {y} is outside of {map}");
+                let pos = Pos::new(x.try_into().map_err(|_| outside())?, y.try_into().map_err(|_| outside())?);
+                let sprite = |v: i64| u16::try_from(v).ok();
+                let mut new = Changes::default();
+                if args.len() > 4 {
+                    new.shown = Some(t.text(self, args, 4)?.to_string());
+                }
+                if args.len() > 5 {
+                    new.sprite = Some(sprite(t.int(self, args, 5)?));
+                }
+                if args.len() > 6 {
+                    new.dir = Some(t.int(self, args, 6)?.rem_euclid(8) as u8);
+                }
+                if args.len() > 7 {
+                    let old = source.touch.map_or(-1, |(_, y)| y.into());
+                    let (x, y) = (t.int(self, args, 7)?, t.int_or(self, args, 8, old)?);
+                    new.touch = Some(sprite(x).zip(sprite(y)));
+                }
+                Value::text(&self.map.copy_npc(&source, &map, pos, new, now)?.name)
+            }
+            duplicate_dynamic => {
+                let source = self.npc_at(t, args, 0)?;
+                let id = self.who(t, args, 1)?;
+                Value::text(self.map.copy_for(id, &source, now)?.map(|npc| npc.name.clone()).unwrap_or_default())
             }
             donpcevent | doevent => {
                 let event = t.text(self, args, 0)?;
@@ -1293,6 +1580,14 @@ impl ScriptHost<'_> {
             }
             initnpctimer | startnpctimer | stopnpctimer => {
                 let npc = self.timer_args(t, args)?;
+                let flag = match args.raw(0).map(|v| t.value(self, v)).transpose()? {
+                    Some(Value::Int(flag)) => flag,
+                    _ => t.int_or(self, args, 1, 0)?,
+                };
+                if flag != 0 {
+                    let change = if kind == stopnpctimer { None } else { Some(self.id()?) };
+                    self.change(&npc, NpcChange::AttachTimer(change));
+                }
                 let change = match kind {
                     initnpctimer => NpcChange::StartTimer { from: Some(0) },
                     startnpctimer => NpcChange::StartTimer { from: None },
@@ -1317,8 +1612,84 @@ impl ScriptHost<'_> {
                     _ => standing.timer_count() as i64,
                 })
             }
-            attachnpctimer | detachnpctimer => {
-                return Err("timers with a player are not supported yet".into());
+            attachnpctimer => {
+                let id = self.who(t, args, 0)?;
+                let npc = self.npc.clone();
+                self.change(&npc, NpcChange::AttachTimer(Some(id)));
+                Value::Int(0)
+            }
+            detachnpctimer => {
+                let npc = self.npc_at(t, args, 0)?;
+                self.change(&npc, NpcChange::AttachTimer(None));
+                Value::Int(0)
+            }
+            awake => {
+                let npc = self.npc_at(t, args, 0)?;
+                self.order(npc.map.clone(), Order::Wake(npc.id));
+                Value::Int(0)
+            }
+            addrid => return self.add_players(t, args),
+            progressbar_npc => {
+                let color = self.color_at(t, args, 0)?;
+                let seconds = t.int(self, args, 1)?.clamp(0, 3600);
+                let npc = self.npc_at(t, args, 2)?;
+                self.map.show_progress(npc.id, color, seconds);
+                self.wait = Wait::Until { due: now + seconds as u64 * 1000, bar: false };
+                return Ok(Flow::Wait);
+            }
+            query_sql => {
+                let text = t.text(self, args, 0)?.to_string();
+                let vars = (1..args.len()).map(|n| args.var(n)).collect::<Result<Vec<_>, _>>()?;
+                let ticket = game.new_id();
+                self.map.effects.push(Effect::Ask { map: self.map.name.clone(), ticket, text });
+                let question = Question { ticket, vars, rows: None };
+                self.wait = Wait::Rows { due: now + PATIENCE, question };
+                return Ok(Flow::Wait);
+            }
+            escape_sql => {
+                let text = t.text(self, args, 0)?;
+                let mut safe = String::with_capacity(text.len() + 8);
+                for c in text.chars() {
+                    match c {
+                        '\0' => safe.push_str("\\0"),
+                        '\n' => safe.push_str("\\n"),
+                        '\r' => safe.push_str("\\r"),
+                        '\x1a' => safe.push_str("\\Z"),
+                        '\\' | '\'' | '"' => safe.extend(['\\', c]),
+                        c => safe.push(c),
+                    }
+                }
+                Value::text(safe)
+            }
+            md5 => {
+                use ::md5::Digest;
+                let sum = ::md5::Md5::digest(t.text(self, args, 0)?.as_bytes());
+                Value::text(sum.iter().map(|b| format!("{b:02x}")).collect::<String>())
+            }
+            preg_match => {
+                let (pattern, text) = (t.text(self, args, 0)?, t.text(self, args, 1)?);
+                let from = t.int_or(self, args, 2, 0)?.max(0) as usize;
+                Value::Int(count_groups(&pattern, &text, from)?)
+            }
+            getcharip => {
+                let address = self.who(t, args, 0).ok().and_then(|id| self.map.players[&id].link.address());
+                Value::text(address.map(|a| a.to_string()).unwrap_or_default())
+            }
+            is_function => Value::Int(game.function(&Symbol::new(&t.text(self, args, 0)?)).is_some().into()),
+            defpattern => {
+                let number = t.int(self, args, 0)?;
+                let (pattern, label) = (t.text(self, args, 1)?.to_string(), t.text(self, args, 2)?.to_string());
+                self.map.change_patterns(npc_id, number, PatternChange::Add { pattern, label })?;
+                Value::Int(0)
+            }
+            activatepset | deactivatepset | deletepset => {
+                let change = match kind {
+                    deletepset => PatternChange::Delete,
+                    _ => PatternChange::Turn(kind == activatepset),
+                };
+                let number = t.int(self, args, 0)?;
+                self.map.change_patterns(npc_id, number, change)?;
+                Value::Int(0)
             }
 
             isnpccloaked => {
@@ -1360,16 +1731,22 @@ impl ScriptHost<'_> {
             }
             monster => {
                 let map = self.known_map(t, args, 0)?;
-                let pos = self.pos_at(t, args, 1)?;
+                if self.asks_much(t, args, &map, 4)? {
+                    return Err(ASK_RULES.into());
+                }
+                let area = self.spawn_area(t, args, 1, 1, &map)?;
                 let (name, mob) = (t.text(self, args, 3)?, self.mob(t, args, 4)?);
                 let amount = count(t.int(self, args, 5)?);
                 let event = if args.len() > 6 { t.text(self, args, 6)? } else { "".into() };
-                self.spawn(t, map, (pos, pos), &name, mob, amount, &event)?;
+                self.spawn(t, map, area, &name, mob, amount, &event)?;
                 Value::Int(0)
             }
             areamonster => {
                 let map = self.known_map(t, args, 0)?;
-                let area = self.area_at(t, args, 1)?;
+                if self.asks_much(t, args, &map, 6)? {
+                    return Err(ASK_RULES.into());
+                }
+                let area = self.spawn_area(t, args, 1, 2, &map)?;
                 let (name, mob) = (t.text(self, args, 5)?, self.mob(t, args, 6)?);
                 let amount = count(t.int(self, args, 7)?);
                 let event = if args.len() > 8 { t.text(self, args, 8)? } else { "".into() };
@@ -1459,7 +1836,8 @@ impl ScriptHost<'_> {
                 let map = self.known_map(t, args, 0)?;
                 let (a, b) = self.area_at(t, args, 1)?;
                 if map != self.map.name {
-                    return Err("the area is on another map".into());
+                    // Nobody here knows where they are, so all of them count.
+                    return Ok(Flow::Value(Value::Int(game.players_on(&map).map_or(0, i64::from))));
                 }
                 let inside = |p: &&Player| (a.x..=b.x).contains(&p.pos().x) && (a.y..=b.y).contains(&p.pos().y);
                 Value::Int(self.map.players.values().filter(inside).count() as i64)
@@ -1492,7 +1870,9 @@ impl ScriptHost<'_> {
                 let named = data.names.constants.iter().find(|(name, v)| **v == wanted && name.starts_with("mf_"));
                 let name = named.ok_or("the map flag does not exist")?.0["mf_".len()..].to_owned();
                 match kind {
-                    getmapflag if map != self.map.name => return Err("the flag is of another map".into()),
+                    getmapflag if map != self.map.name && !self.map.has_rules() => {
+                        return Err("the flag is of another map".into());
+                    }
                     // Rules change flags too, as `gvgon` does.
                     getmapflag if self.map.has_rules() && name != "skill_damage" => {
                         let number = self.map.game.map_number(&map).map_or(-1, i64::from);
@@ -1517,10 +1897,12 @@ impl ScriptHost<'_> {
             checkcell => {
                 let map = self.known_map(t, args, 0)?;
                 let (x, y) = (t.int(self, args, 1)? as i32, t.int(self, args, 2)? as i32);
-                if map != self.map.name {
-                    return Err("the cell is on another map".into());
+                let own = map == self.map.name;
+                if own && self.map.has_rules() {
+                    return Err(ASK_RULES.into());
                 }
-                let open = self.map.cells.walkable(x, y);
+                let cells = if own { self.map.cells.clone() } else { game.cells_of(&map).ok_or("no such cells")? };
+                let open = cells.walkable(x, y);
                 Value::Int(match t.int(self, args, 3)? {
                     4 | 5 => open.into(),
                     1 | 6 | 7 => (!open).into(),
@@ -1530,16 +1912,17 @@ impl ScriptHost<'_> {
             getfreecell => {
                 let map = self.known_map(t, args, 0)?;
                 let (x, y) = (args.var(1)?, args.var(2)?);
-                if map != self.map.name {
-                    return Err("the area is on another map".into());
-                }
+                let cells = match map == self.map.name {
+                    true => self.map.cells.clone(),
+                    false => game.cells_of(&map).ok_or("no such cells")?,
+                };
                 let near = (t.int_or(self, args, 3, 0)?, t.int_or(self, args, 4, 0)?);
                 let reach = (t.int_or(self, args, 5, 0)?, t.int_or(self, args, 6, 0)?);
                 let low = Pos::new(cell(near.0 - reach.0), cell(near.1 - reach.1));
                 let high = Pos::new(cell(near.0 + reach.0), cell(near.1 + reach.1));
                 let anywhere = near == (0, 0) || reach.0 < 0 || reach.1 < 0;
                 let area = if anywhere { Default::default() } else { (low, high) };
-                let Some(pos) = self.map.random_cell(area) else {
+                let Some(pos) = crate::mob::random_cell(&cells, area) else {
                     return Ok(Flow::Value(Value::Int(0)));
                 };
                 t.write(self, x, Value::Int(pos.x.into()))?;
@@ -1633,6 +2016,7 @@ impl ScriptHost<'_> {
                     "base_exp_rate" | "quest_exp_rate" => rates.base_exp.into(),
                     "job_exp_rate" => rates.job_exp.into(),
                     name if name.starts_with("item_rate") => rates.drop.into(),
+                    _ if self.map.has_rules() => return Err(ASK_RULES.into()),
                     "max_hair_style" => 42,
                     "max_hair_color" => 8,
                     "max_cloth_color" => 3,
@@ -1642,10 +2026,19 @@ impl ScriptHost<'_> {
                 })
             }
             checkre => Value::Int((data.ruleset == rusthena_data::Ruleset::Renewal).into()),
-            atcommand => {
-                let id = self.id()?;
+            atcommand | useatcmd => {
                 let line = t.text(self, args, 0)?;
-                self.map.game_master(id, line.trim_start_matches(['@', '#']), now);
+                let how = if kind == useatcmd { FOR_PLAYER } else { BY_SCRIPT };
+                let done = match self.id() {
+                    Ok(id) => self.map.command(id, line.as_bytes(), how),
+                    Err(_) => {
+                        let npc = self.npc.clone();
+                        self.map.command_of_npc(&npc, line.as_bytes(), how)
+                    }
+                };
+                if !done {
+                    warn!("{} line {}: the command {line} did not work", t.program.name, t.line());
+                }
                 Value::Int(0)
             }
             debugmes => {
@@ -1653,7 +2046,11 @@ impl ScriptHost<'_> {
                 warn!("{} line {}: {line}", t.program.name, t.line());
                 Value::Int(0)
             }
-            later | nothing => Value::Int(0),
+            enable_command | disable_command => {
+                self.attached()?.talks_commands = Some(kind == enable_command);
+                Value::Int(0)
+            }
+            later => Value::Int(0),
         };
         Ok(Flow::Value(value))
     }
@@ -1754,6 +2151,13 @@ impl Map {
 
     /// Sets a property that scripts treat like a variable.
     pub(crate) fn set_param(&mut self, id: u32, param: u32, value: i64) -> Result<(), String> {
+        const HP: u32 = 5;
+        const SP: u32 = 7;
+        if self.is_ruled(id) && !matches!(param, HP | SP) {
+            // Going on without having paid would make things free.
+            let done = self.set_rule_param(id, param, value);
+            return if done { Ok(()) } else { Err(format!("parameter {param} cannot be {value}")) };
+        }
         let game = self.game.clone();
         let jobs = &game.data.jobs;
         let player = self.players.get_mut(&id).ok_or(NO_PLAYER)?;

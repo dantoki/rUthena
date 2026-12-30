@@ -132,6 +132,15 @@ impl State {
         Self { store: Store::with_tables(tables), ..Self::default() }
     }
 
+    /// Makes it usable again after a crash in the middle of a call.
+    pub fn recover(&mut self) {
+        self.depth = 0;
+        self.stack.truncate(1);
+        self.store.clear_temp();
+        self.views.clear();
+        self.lambdas.clear();
+    }
+
     pub fn running(&self) -> bool {
         self.depth > 0
     }
@@ -369,7 +378,7 @@ impl Program {
     fn call_from<H: Host>(&self, host: &mut H, frame: Frame, name: Sym, args: &mut [Value]) -> Result<Value> {
         if let Some(this) = frame.this
             && let Some(class) = self.class_of(host, this)
-            && let Some(method) = self.find_method(class, name, args.len())
+            && let Some(method) = self.choose_method(host, class, name, args)
         {
             return self.call_method(host, this, method, args);
         }
@@ -707,7 +716,7 @@ impl Program {
     /// Where a new part of `obj` belongs.
     fn beside<H: Host>(&self, host: &mut H, obj: Obj) -> (Place, u32) {
         let owner = host.state().store.slot(obj).map_or(0, |s| s.owner);
-        (if obj.place() == Place::Live { Place::Live } else { Place::Temp }, owner)
+        (if obj.place() == Place::Temp { Place::Temp } else { Place::Live }, owner)
     }
 
     pub fn class_of<H: Host>(&self, host: &mut H, obj: Obj) -> Option<Sym> {
@@ -778,11 +787,11 @@ impl Program {
             }
             Kind::Any => match value {
                 // Whatever outlives this rule must not point to what does not.
-                Value::Obj(from) if from.place() == Place::Temp && holder.place() == Place::Live => {
+                Value::Obj(from) if from.place() == Place::Temp && holder.place() != Place::Temp => {
                     let owner = self.beside(host, holder).1;
                     self.copy(host, value, Place::Live, owner)?
                 }
-                Value::Local(_) | Value::Lambda(_) if holder.place() == Place::Live => {
+                Value::Local(_) | Value::Lambda(_) if holder.place() != Place::Temp => {
                     return Err(Error::new("a pointer to a local variable cannot be kept"));
                 }
                 _ => value,
@@ -1295,6 +1304,13 @@ impl Program {
         }
         let start = self.types.start(of);
         let text = if key == index.int().unwrap_or(!key) { None } else { self.string(host, index).ok() };
+        if let Some(map) = host.state().store.own_map(obj) {
+            map.insert(key, value);
+            if let Some(text) = text {
+                map.texts.insert(key, text.into());
+            }
+            return Ok(value);
+        }
         match host.state().store.node_mut(obj) {
             Some(Node::List { values, .. }) => {
                 let at = key as usize;
@@ -1651,6 +1667,9 @@ impl Program {
             (Value::Iter(list, a), Value::Iter(other, b)) if op == Op::Sub && list == other => {
                 let end = self.count(host, list)?;
                 Value::Int(i64::from(a.min(end)) - i64::from(b.min(end)))
+            }
+            (Value::Iter(list, at), Value::Obj(start)) if op == Op::Sub && list == start => {
+                Value::Int(i64::from(at.min(self.count(host, list)?)))
             }
             (Value::Str(_) | Value::Obj(_), Value::Str(_) | Value::Obj(_)) => self.compare(host, op, a, b)?,
             _ => binary(op, a, b)?,

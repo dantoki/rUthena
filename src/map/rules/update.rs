@@ -98,6 +98,12 @@ pub fn constants(source: &Source) -> anyhow::Result<Constants> {
             writeln!(commands, "{name} {arguments}")?;
         }
     }
+    // Only in the table if rAthena is built with PCRE. We have them always.
+    for line in ["defpattern iss", "activatepset i", "deactivatepset i", "deletepset i"] {
+        if !commands.lines().any(|known| known == line) {
+            writeln!(commands, "{line}")?;
+        }
+    }
     Ok(Constants { names, commands, unknown })
 }
 

@@ -7,7 +7,7 @@ use rusthena_protocol::play::{self, Action, Blow, LevelUp};
 use rusthena_protocol::server::{self, Vanish, param};
 
 use crate::battle::{Outcome, strike};
-use crate::map::{Effect, Map, distance};
+use crate::map::{Map, distance};
 use crate::path::{PathFinder, line_is_clear};
 use crate::pc::{Attack, Player};
 use crate::status::place;
@@ -228,7 +228,7 @@ impl Map {
         c.hp = if c.job == 0 { (c.max_hp / 2).max(1) } else { 1 };
         let (map, pos) = (player.saved.home_map.clone(), player.saved.home);
         player.sync(&self.game.data);
-        self.effects.push(Effect::Warp { account_id: id, map, pos });
+        self.warp(id, map, pos);
     }
 
     /// Stands a dead player up on the spot.
@@ -296,6 +296,9 @@ impl Map {
         if new_job > old_job {
             self.show(pos, 0, &play::level_up(id, LevelUp::Job));
             self.player_events(id, "OnPCJobLvUpEvent");
+        }
+        if (new_base, new_job) != (old_base, old_job) {
+            self.show_quest_icons(id);
         }
     }
 

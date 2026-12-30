@@ -366,6 +366,17 @@ impl<'a> Parser<'a> {
                 }
                 return true;
             }
+            // `typedef int32 (*name)(…);`
+            self.at = start + 1;
+            if !using
+                && self.parse_type().is_ok()
+                && self.eat("(")
+                && self.eat("*")
+                && let Ok(name) = self.name()
+                && self.eat(")")
+            {
+                self.out.aliases.insert(name, ANY);
+            }
         }
         self.at = start;
         false
@@ -666,6 +677,7 @@ impl<'a> Parser<'a> {
                     out: false,
                     pointer: false,
                     reference: false,
+                    class: None,
                     rest: true,
                     default: None,
                 });
@@ -709,7 +721,11 @@ impl<'a> Parser<'a> {
             let number = if array || function || ty.pointer { Ty::Any } else { self.number(ty.kind) };
             let copy = inside && !ty.pointer && !ty.reference && !array;
             let (pointer, reference) = (ty.pointer, ty.reference);
-            params.push(Param { ty: number, copy, out, pointer, reference, rest: ty.list, default });
+            let class = match self.out.types.kind(ty.kind) {
+                Kind::Record(class) if !array && !ty.list => Some(class),
+                _ => None,
+            };
+            params.push(Param { ty: number, copy, out, pointer, reference, class, rest: ty.list, default });
         }
         self.function_body(name, class, ty, line, params)
     }
@@ -1007,6 +1023,24 @@ impl<'a> Parser<'a> {
         Ok(if out.len() == 1 { out.remove(0) } else { Stmt::Block(out) })
     }
 
+    /// `= "text"`, `= {}`, `= {0}` or `= {"text"` is next.
+    fn starts_with_text(&self) -> bool {
+        let next = |n: usize| self.tokens.get(self.at + n).map(|t| &t.tok);
+        let is = |n: usize, sign: &str| matches!(next(n), Some(Tok::P(s)) if *s == sign);
+        self.is("=")
+            && (matches!(next(1), Some(Tok::Str(_)))
+                || is(1, "{")
+                    && (is(2, "}")
+                        || matches!(next(2), Some(Tok::Str(_)))
+                        || matches!(next(2), Some(Tok::Int(0))) && is(3, "}")))
+    }
+
+    /// `= {` with a number or nothing in it is next.
+    fn starts_empty(&self) -> bool {
+        let next = |n: usize| self.tokens.get(self.at + n).map(|t| &t.tok);
+        !matches!(next(1), Some(Tok::Str(_))) && !matches!(next(2), Some(Tok::Str(_)))
+    }
+
     /// What follows the name in a declaration.
     fn initial(&mut self, mut ty: TypeId) -> Result<(TypeId, Option<Expr>)> {
         let mut sizes = Vec::new();
@@ -1014,9 +1048,10 @@ impl<'a> Parser<'a> {
             sizes.push(if self.is("]") { Expr::Int(0) } else { self.expression()? });
             self.need("]")?;
         }
-        let char = Kind::Num(Ty::Int(8, true));
-        if self.out.types.kind(ty) == char
-            && !self.is("=")
+        let kind = self.out.types.kind(ty);
+        let bytes = kind == Kind::Num(Ty::Int(8, false)) && self.starts_with_text() && !self.starts_empty();
+        if (kind == Kind::Num(Ty::Int(8, true)) || bytes)
+            && (!self.is("=") || (self.starts_with_text() && !matches!(sizes[..], [Expr::Int(0)])))
             && let Some(size) = sizes.pop()
         {
             self.out.lengths.push(size);
@@ -1027,7 +1062,10 @@ impl<'a> Parser<'a> {
             ty = self.out.types.add(Kind::Sized(ty, self.out.lengths.len() as u32 - 1));
         }
         let value = if self.eat("=") {
-            Some(self.assignment()?)
+            let value = self.assignment()?;
+            // Such a text starts empty anyway.
+            let empty = matches!(self.out.types.kind(ty), Kind::Chars(_)) && matches!(value, Expr::List(_));
+            (!empty).then_some(value)
         } else if self.is("{") {
             Some(self.primary()?)
         } else if self.eat("(") {
@@ -1070,7 +1108,7 @@ impl<'a> Parser<'a> {
                 self.scopes.last_mut().expect("in a function").insert(name, Var::Static(global));
             } else {
                 let number = self.number(kind);
-                if self.is_chars(&ty) {
+                if self.is_chars(&ty) || matches!(self.out.types.kind(kind), Kind::Chars(_)) {
                     self.chars.insert(slot);
                 }
                 self.scopes.last_mut().expect("in a function").insert(name, Var::Slot(slot, own, number));
@@ -1787,6 +1825,7 @@ impl<'a> Parser<'a> {
             // `sizeof(a) - sizeof(b)`: everything from the given field on.
             if let ("memset" | "memcpy", Some(count @ Expr::Binary(..))) = (text.as_str(), args.last())
                 && has_size(count)
+                && (text == "memcpy" || matches!(count, Expr::Binary(Op::Sub, _)))
             {
                 let tail = self.names.add(if text == "memset" { "memset from" } else { "memcpy from" });
                 return Ok(Expr::Call(tail, args, line));

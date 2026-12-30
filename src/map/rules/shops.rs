@@ -8,7 +8,7 @@ use rusthena_script::file::ShopKind;
 
 use super::stocks::Goods;
 use crate::map::Map;
-use crate::npc::{FIRST_ID, Kind, NOWHERE};
+use crate::npc::{FIRST_ID, Kind, NOWHERE, Npc};
 
 impl Map {
     /// The shop with this number, with what it has now.
@@ -17,7 +17,7 @@ impl Map {
             return None;
         }
         let npc = self.game.npc(id)?;
-        let Kind::Shop(shop) = &npc.kind else { return None };
+        let Kind::Shop(shop) = &npc.kind else { return self.npc_record(&npc) };
         let known = self.engine.shops.get(&id).copied();
         let (unit, version) = match known {
             Some(known) => known,
@@ -25,12 +25,7 @@ impl Map {
                 let program = self.program()?;
                 // A shop without a place or a look can be opened from anywhere.
                 const ANYWHERE: i64 = -1;
-                const ELSEWHERE: i64 = -2;
-                let place = match npc.map.as_str() {
-                    NOWHERE => ANYWHERE,
-                    map if map == self.name => self.number().map_or(ELSEWHERE, i64::from),
-                    _ => ELSEWHERE,
-                };
+                let place = self.map_of_npc(&npc);
                 let class = if place == ANYWHERE { ANYWHERE } else { npc.sprite.map_or(0, i64::from) };
                 let [shown, name, currency] =
                     [&npc.shown, &npc.name, &shop.currency].map(|t| program.new_text(self, t.clone()));
@@ -48,10 +43,39 @@ impl Map {
             self.engine.shops.insert(id, (unit, Some(version)));
             self.fill_shop(unit, goods);
         }
-        if let Some(pos) = self.npcs.get(&id).map(|s| s.pos) {
-            self.set(unit, "x", Value::Int(pos.x.into()));
-            self.set(unit, "y", Value::Int(pos.y.into()));
+        self.tell_npc(&npc, unit);
+        Some(unit)
+    }
+
+    /// The number of the map of an NPC, or -1 for one without a place.
+    fn map_of_npc(&self, npc: &Npc) -> i64 {
+        const ANYWHERE: i64 = -1;
+        const ELSEWHERE: i64 = -2;
+        match npc.map.as_str() {
+            NOWHERE => ANYWHERE,
+            map => self.game.map_number(map).map_or(ELSEWHERE, i64::from),
         }
+    }
+
+    /// The record of an NPC that is no shop, as it is right now.
+    fn npc_record(&mut self, npc: &Npc) -> Option<Obj> {
+        let known = self.engine.shops.get(&npc.id).copied();
+        let unit = match known {
+            Some((unit, _)) => unit,
+            None => {
+                let program = self.program()?;
+                let [shown, name] = [&npc.shown, &npc.name].map(|t| program.new_text(self, t.clone()));
+                let (width, height) = npc.touch.map_or((-1, -1), |(x, y)| (i64::from(x), i64::from(y)));
+                let portal = matches!(npc.kind, Kind::Portal { .. });
+                let [id, place, width, height] =
+                    [i64::from(npc.id), self.map_of_npc(npc), width, height].map(Value::Int);
+                let mut args = [id, portal.into(), shown, name, place, width, height];
+                let unit = self.rule("host_npc", &mut args).obj().ok()?;
+                self.engine.shops.insert(npc.id, (unit, None));
+                unit
+            }
+        };
+        self.tell_npc(npc, unit);
         Some(unit)
     }
 
@@ -108,22 +132,47 @@ impl Map {
     }
 
     /// Lets a player's shop go on without a client.
-    pub(crate) fn autotrade(&mut self, id: u32) {
-        if self.unit_rule("host_autotrade", id, &[]).truth()
-            && let Some(player) = self.players.get(&id)
-        {
+    pub(crate) fn autotrade(&mut self, id: u32, minutes: i64) -> bool {
+        let stays = self.unit_rule("host_autotrade", id, &[Value::Int(minutes)]).truth();
+        if stays && let Some(player) = self.players.get(&id) {
             const TRADING: u8 = 15;
             player.send(server::notify_ban(TRADING));
             player.link.stay();
         }
+        stays
+    }
+
+    /// The NPC is gone.
+    pub(crate) fn forget_shop(&mut self, npc: u32) {
+        self.engine.npcs.remove(&npc);
+        self.engine.special_npcs.remove(&npc);
+        self.engine.quest_npcs.remove(&npc);
+        if let Some((unit, _)) = self.engine.shops.remove(&npc) {
+            self.rule("host_npc_gone", &mut [Value::Obj(unit)]);
+            self.free(unit);
+        }
+    }
+
+    /// Notes what a player sells before the rules begin anew.
+    pub(crate) fn keep_shop(&mut self, id: u32) {
+        let Some(character) = self.players.get(&id).map(|p| p.saved.character.id) else { return };
+        self.with_rules(|map| {
+            let Some(unit) = map.unit(id) else { return };
+            map.rule("host_keep_trade", &mut [rusthena_cpp::Value::Obj(unit)]);
+            let noted = map.engine.records.extract_if(.., |r| r.kind == super::AUTOTRADE && r.id == character);
+            let data: Vec<_> = noted.filter_map(|r| r.data).collect();
+            if let (Some(data), Some(exits)) = (data.last(), &map.exits) {
+                exits.stocks.keep(character, data);
+            }
+        });
     }
 
     /// Opens the shop from before a restart, or forgets it if the player came
     /// back without it.
-    pub(crate) fn reopen_shop(&mut self, id: u32) {
+    pub(crate) fn reopen_shop(&mut self, id: u32, renewed: bool) {
         if self.has_rules() {
             let stays = self.players.get(&id).is_some_and(|p| p.link.stays());
-            self.unit_rule("host_reopen", id, &[stays.into()]);
+            self.unit_rule("host_reopen", id, &[stays.into(), renewed.into()]);
         }
     }
 

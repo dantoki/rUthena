@@ -145,7 +145,8 @@ impl Map {
                 let pos = player.saved.pos;
                 let low = Pos::new(pos.x.saturating_sub(3), pos.y.saturating_sub(3));
                 let area = (low, Pos::new(pos.x + 3, pos.y + 3));
-                let wave = Wave { name: shown_name("", mob), mob: mob.clone(), count, area, event: None };
+                let wave =
+                    Wave { name: shown_name("", mob), mob: mob.clone(), count, area, event: None, first_id: None };
                 self.add_wave(&wave, now);
                 String::new()
             }
@@ -210,7 +211,7 @@ impl Map {
                 }
             }
             "autotrade" | "at" => {
-                self.autotrade(id);
+                self.autotrade(id, 0);
                 String::new()
             }
             "channel" | "join" if self.has_rules() => {

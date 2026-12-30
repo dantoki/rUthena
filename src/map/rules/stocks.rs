@@ -20,6 +20,7 @@ struct Stock {
     /// 0 for what the database had.
     version: u64,
     goods: Goods,
+    limited: bool,
 }
 
 #[derive(Default)]
@@ -35,7 +36,7 @@ impl Stocks {
         let read = |record: &Record| {
             let data: Json = serde_json::from_str(record.data.as_deref()?).ok()?;
             let goods = serde_json::from_value(data.get("goods")?.clone()).ok()?;
-            Some((data.get("name")?.as_str()?.to_owned(), Stock { version: 0, goods }))
+            Some((data.get("name")?.as_str()?.to_owned(), Stock { version: 0, goods, limited: true }))
         };
         let trade = |r: &Record| Some((r.id, serde_json::from_str(r.data.as_deref()?).ok()?));
         Self {
@@ -53,13 +54,28 @@ impl Stocks {
         self.trades.lock().unwrap_or_else(PoisonError::into_inner).remove(&character)
     }
 
+    /// Notes the shop of a character that opens again soon.
+    pub fn keep(&self, character: u32, data: &str) {
+        if let Ok(data) = serde_json::from_str(data) {
+            self.trades.lock().unwrap_or_else(PoisonError::into_inner).insert(character, data);
+        }
+    }
+
+    /// The scripts were read again: only limited stocks stay, for the wares
+    /// that shops still have.
+    pub fn renew(&self) {
+        let mut shops = self.shops();
+        shops.retain(|_, stock| stock.limited);
+        shops.values_mut().for_each(|stock| stock.version = 0);
+    }
+
     /// Notes what a shop has now. Those with a limited stock are written down.
     pub fn set(&self, name: &str, kind: ShopKind, goods: Goods) -> (u64, Option<Record>) {
         let data = json!({ "name": name, "goods": goods }).to_string();
         let mut shops = self.shops();
         let version = shops.get(name).map_or(0, |s| s.version) + 1;
-        shops.insert(name.to_owned(), Stock { version, goods });
         let limited = matches!(kind, ShopKind::Market | ShopKind::Barter);
+        shops.insert(name.to_owned(), Stock { version, goods, limited });
         let record = || Record { kind: KIND.into(), id: number(name), data: Some(data.into()) };
         (version, limited.then(record))
     }

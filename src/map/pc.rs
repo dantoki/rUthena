@@ -16,6 +16,8 @@ use crate::status::{self, Stats};
 use crate::talk::{Event, Running};
 
 pub const SLOTS: usize = 100;
+/// With all expansions.
+pub const MOST_SLOTS: usize = 200;
 pub const MAX_STACK: u16 = 30_000;
 pub const MAX_ZENY: u32 = 2_147_483_647;
 
@@ -109,9 +111,12 @@ pub struct Saved {
     pub session: Json,
     pub vars: Vars,
     pub account_vars: Vars,
-    /// May use @commands. Not changed by the world.
-    pub game_master: bool,
+    /// What the account may do: a group of `conf/groups.yml`.
+    pub group: u32,
 }
+
+/// The group that may do everything.
+pub const ADMIN: u32 = 99;
 
 pub(crate) struct Walk {
     pub path: Vec<Dir>,
@@ -140,11 +145,15 @@ pub struct Player {
     pub(crate) loaded: bool,
     /// The one-time packets after login were sent.
     pub(crate) greeted: bool,
+    /// A reload closed the player's shop, which opens again after it.
+    pub(crate) reopens: bool,
     pub(crate) chat_tokens: u32,
     pub(crate) chat_refilled: u64,
 
     pub(crate) stats: Stats,
     pub(crate) weight: u32,
+    /// How many different items fit into the inventory.
+    pub(crate) places: usize,
     /// The rules work out the stats, and have not done so since a change.
     pub(crate) ruled: bool,
     pub(crate) stale: bool,
@@ -170,16 +179,29 @@ pub struct Player {
     pub(crate) shop: Option<u32>,
     /// The NPC in whose touch area the player stands.
     pub(crate) touching: Option<u32>,
+    /// Whom to follow after the next change of the map.
+    pub(crate) follows: Option<u32>,
+    /// The party and the guild a game master listens to.
+    pub(crate) spies: [u32; 2],
     /// NPCs this player sees differently from others: shown or not.
+    /// Whether `@commands` work while it talks to an NPC, if the script says so.
+    pub(crate) talks_commands: Option<bool>,
     pub(crate) cloaks: HashMap<u32, bool>,
     pub(crate) blocked: i64,
     pub(crate) killer: u32,
     pub(crate) killed: u32,
 }
 
+/// What the rules saved about expansions.
+fn places_of(saved: &Saved) -> usize {
+    let bought = saved.status.get("character").and_then(|c| c.get("inventory_slots")).and_then(Json::as_u64);
+    bought.map_or(SLOTS, |places| (places as usize).clamp(SLOTS, MOST_SLOTS))
+}
+
 impl Player {
     pub fn new(saved: Saved, link: ClientLink) -> Self {
-        Self {
+        let mut player = Self {
+            places: places_of(&saved),
             saved,
             link,
             dir: Dir::South,
@@ -187,6 +209,7 @@ impl Player {
             walk: None,
             loaded: false,
             greeted: false,
+            reopens: false,
             chat_tokens: crate::map::CHAT_BURST,
             chat_refilled: 0,
             stats: Stats::default(),
@@ -209,11 +232,16 @@ impl Player {
             timers: Vec::new(),
             shop: None,
             touching: None,
+            follows: None,
+            spies: [0; 2],
+            talks_commands: None,
             cloaks: HashMap::new(),
             blocked: 0,
             killer: 0,
             killed: 0,
-        }
+        };
+        player.forget_sent();
+        player
     }
 
     /// Players are known by their account; the character has its own id.
@@ -343,9 +371,14 @@ impl Player {
         }
     }
 
-    /// The client starts from nothing, for example on a new map.
+    /// The client starts from nothing, for example on a new map. Only its
+    /// levels it knows already, from the list of characters: newer clients
+    /// celebrate a level whenever they hear of it.
     pub(crate) fn forget_sent(&mut self) {
-        self.sent.clear();
+        let c = &self.saved.character;
+        let levels = [(param::BASE_LEVEL, c.base_level), (param::JOB_LEVEL, c.job_level)];
+        let levels = levels.map(|(id, now)| (id, self.sent.get(&id).copied().unwrap_or(now.into())));
+        self.sent = levels.into_iter().collect();
     }
 
     // Inventory
@@ -360,7 +393,7 @@ impl Player {
 
     /// Whether these items fit, counting weight and slots together.
     pub(crate) fn has_room(&self, data: &GameData, items: &[(u32, u32)]) -> bool {
-        let mut free = SLOTS - self.saved.inventory.iter().flatten().count();
+        let mut free = self.places.saturating_sub(self.saved.inventory.iter().flatten().count());
         let mut weight = u64::from(self.weight);
         for (id, amount) in items {
             let Some(item) = data.items.get(*id) else {
@@ -398,7 +431,7 @@ impl Player {
             new.unique = Stack::new_unique();
         }
         let inventory = &mut self.saved.inventory;
-        inventory.resize(SLOTS, None);
+        inventory.resize(self.places.max(inventory.len()), None);
         let same = inventory.iter().position(|s| s.as_ref().is_some_and(|s| item.kind.stacks() && s.same_kind(&new)));
         let slot = match same {
             Some(slot) => {
@@ -409,7 +442,7 @@ impl Player {
             }
             None => {
                 let pieces = if item.kind.stacks() { 1 } else { usize::from(new.amount) };
-                let free: Vec<usize> = (0..SLOTS).filter(|i| inventory[*i].is_none()).take(pieces).collect();
+                let free: Vec<usize> = (0..self.places).filter(|i| inventory[*i].is_none()).take(pieces).collect();
                 if free.len() < pieces || new.amount > MAX_STACK {
                     return Err(play::PickUp::NoSpace);
                 }

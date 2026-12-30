@@ -35,8 +35,10 @@ const PORING: u32 = 1002;
 fn game_data<'a>(npcs: &str, commands: impl Iterator<Item = &'a str>) -> GameData {
     let upstream = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut data = GameData::empty(Ruleset::PreRenewal);
-    data.names = Source::new(Ruleset::PreRenewal, &upstream).names().unwrap();
-    data.names.commands.extend(commands.map(str::to_owned));
+    let mut names = Source::new(Ruleset::PreRenewal, &upstream).names().unwrap();
+    names.commands.extend(commands.map(str::to_owned));
+    data.names = names.into();
+    let items = Arc::get_mut(&mut data.items).unwrap();
     let item = |id, name: &str, kind| Item {
         id,
         aegis: name.into(),
@@ -48,12 +50,12 @@ fn game_data<'a>(npcs: &str, commands: impl Iterator<Item = &'a str>) -> GameDat
         level_max: 999,
         ..Item::default()
     };
-    data.items.add(item(APPLE, "Apple", ItemType::Usable));
-    data.items.add(item(JELLOPY, "Jellopy", ItemType::Etc));
+    items.add(item(APPLE, "Apple", ItemType::Usable));
+    items.add(item(JELLOPY, "Jellopy", ItemType::Etc));
     let mut potion = item(POTION, "Red_Potion", ItemType::Healing);
     potion.script = rusthena_data::items::LazyScript::new(Some("itemheal 45,0;"));
-    data.items.add(potion);
-    data.items.add(Item {
+    items.add(potion);
+    items.add(Item {
         attack: 500,
         locations: 2,
         weapon_level: 1,
@@ -62,7 +64,7 @@ fn game_data<'a>(npcs: &str, commands: impl Iterator<Item = &'a str>) -> GameDat
         subtype: 1,
         ..item(KNIFE, "Knife", ItemType::Weapon)
     });
-    data.mobs.add(Mob {
+    Arc::get_mut(&mut data.mobs).unwrap().add(Mob {
         id: PORING,
         aegis: "PORING".into(),
         name: "Poring".into(),
@@ -85,12 +87,13 @@ fn game_data<'a>(npcs: &str, commands: impl Iterator<Item = &'a str>) -> GameDat
     });
     let (entries, errors) = rusthena_script::file::parse("test.txt", npcs, &data.names);
     assert!(errors.is_empty(), "{errors:?}");
+    let npcs = Arc::get_mut(&mut data.npcs).unwrap();
     for entry in entries {
         match entry {
             rusthena_script::file::Entry::Function { name, program } => {
-                data.npcs.functions.insert(Symbol::new(&name), program);
+                npcs.functions.insert(Symbol::new(&name), program);
             }
-            other => data.npcs.entries.push(other),
+            other => npcs.entries.push(other),
         }
     }
     data
@@ -117,7 +120,7 @@ impl Scene {
         (0..=55).for_each(|y| terrain[y * 100 + 30] = 1);
         let cells = Cells::new(100, 100, terrain).unwrap();
         let data = game_data(npcs, set.script_commands());
-        let (all, mut setups) = Npcs::build(&data, |map| map == "a" || map == "b");
+        let (all, mut setups) = Npcs::build(&data, crate::npc::FIRST_ID, |map| map == "a" || map == "b");
         let maps = ["a", "b"].map(|name| (name.to_owned(), MapInfo::new(0)));
         let game = Arc::new(Game::new(data, Rates::default(), all, HashMap::from(maps), Default::default()));
         let setup = setups.remove("a").unwrap_or_default();
@@ -447,6 +450,26 @@ mod scripts {
     }
 
     #[test]
+    fn a_copy_for_one_player_leaves_when_nobody_uses_it() {
+        let text = "a,50,50,4\tscript\tMaker\t100,{\n\t@copy$ = duplicate_dynamic(\"Model\");\n\tend;\n}\n\
+                    a,60,60,4\tscript\tModel\t100,{\n\tmes \"x\";\n\tclose;\n}\n";
+        let mut scene = Scene::with(text);
+        scene.join(1, Pos::new(52, 50));
+        scene.talk(1, "Maker");
+        let copy = |s: &Scene| s.map.game.npcs.all(|n| n.owner != 0).pop();
+        let id = copy(&scene).unwrap().id;
+        scene.wait(700);
+        scene.talk(1, &copy(&scene).unwrap().name);
+        scene.wait(3000);
+        assert!(copy(&scene).is_some(), "still talking");
+        scene.request(1, MapRequest::NpcClose { id });
+        scene.wait(700);
+        assert!(copy(&scene).is_some());
+        scene.wait(500);
+        assert!(copy(&scene).is_none() && !scene.map.npcs.contains_key(&id));
+    }
+
+    #[test]
     fn functions_shops_and_character_properties() {
         let text = "function\tscript\tF_Double\t{\n\treturn getarg(0) * 2;\n}\n\
                     a,50,50,4\tscript\tMaster\t100,{\n\tZeny -= 100;\n\tBaseLevel = callfunc(\"F_Double\", 4);\n\tlevel = BaseLevel;\n\tstats_left = StatusPoint;\n\twarp \"SavePoint\", 0, 0;\n\tend;\n}\n\
@@ -616,7 +639,7 @@ mod items {
         let line = |text: &str| MapRequest::Chat(format!("Player1 : {text}").into_bytes());
         scene.request(1, line("@item 512 5"));
         assert_eq!(scene.player(1).count(APPLE), 0);
-        scene.player(1).saved.game_master = true;
+        scene.player(1).saved.group = crate::pc::ADMIN;
         scene.request(1, line("@item 512 5"));
         scene.request(1, line("@item nonsense"));
         scene.request(1, line("@zeny 500"));
@@ -691,7 +714,7 @@ mod plugins {
         // Others look like chat to players who may not use them.
         scene.say(1, "@gift2");
         assert_eq!((scene.player(1).count(APPLE), heard(&mut rx).len()), (1, 1));
-        scene.player(1).saved.game_master = true;
+        scene.player(1).saved.group = crate::pc::ADMIN;
         scene.say(1, "@GIFT2 now");
         assert_eq!(scene.player(1).count(APPLE), 3);
         scene.say(1, "@plugins");
@@ -859,7 +882,14 @@ mod plugins {
         let mut dropped = Vec::new();
         for _ in 0..20 {
             let area = (Pos::new(50, 50), Pos::new(55, 55));
-            let wave = crate::mob::Wave { name: String::new(), mob: poring.clone(), count: 1, area, event: None };
+            let wave = crate::mob::Wave {
+                name: String::new(),
+                mob: poring.clone(),
+                count: 1,
+                area,
+                event: None,
+                first_id: None,
+            };
             let id = scene.map.add_wave(&wave, scene.now)[0];
             scene.map.hurt_monster(id, 1, 1000, scene.now);
             dropped.push(scene.map.items.len());
@@ -885,7 +915,7 @@ mod everyone {
         let source = Source::new(ruleset, &upstream);
         let cells = load_caches(&source.map_caches()).unwrap();
         let data = GameData::load(&source).unwrap();
-        let (npcs, mut setups) = Npcs::build(&data, |map| cells.contains_key(map));
+        let (npcs, mut setups) = Npcs::build(&data, crate::npc::FIRST_ID, |map| cells.contains_key(map));
         let infos = cells.keys().map(|name| (name.clone(), MapInfo::new(0))).collect();
         let game = Arc::new(Game::new(data, Rates::default(), npcs, infos, Default::default()));
         let (mut talks, mut finished, mut answers) = (0, 0, 0u32);

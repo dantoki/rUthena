@@ -229,6 +229,12 @@ pub fn char_list(characters: &[Character]) -> Vec<Bytes> {
     if characters.len() == 3 { vec![list, Writer::variable(0x0b72).finish()] } else { vec![list] }
 }
 
+/// Characters that may not play yet, and until when: `2026-01-31 23:59:00`.
+pub fn chars_banned(banned: &[(u32, String)]) -> Bytes {
+    let add = |w: Writer, (id, until): &(u32, String)| w.u32(*id).text(until.as_bytes(), 20);
+    banned.iter().fold(Writer::variable(0x020d), add).finish()
+}
+
 pub fn char_created(c: &Character) -> Bytes {
     character_info(Writer::fixed(0x0b6f), c).finish()
 }
@@ -295,8 +301,9 @@ pub fn map_account(account_id: u32) -> Bytes {
     Writer::fixed(0x0283).u32(account_id).finish()
 }
 
-pub fn inventory_expansion() -> Bytes {
-    Writer::fixed(0x0b18).u16(0).finish()
+/// By how many places an inventory has grown.
+pub fn inventory_expansion(places: u16) -> Bytes {
+    Writer::fixed(0x0b18).u16(places).finish()
 }
 
 pub fn map_accepted(tick: u32, pos: Pos, dir: u8) -> Bytes {
@@ -498,6 +505,7 @@ pub(crate) struct Unit<'a> {
     pub head_top: u16,
     pub head_mid: u16,
     pub head_low: u16,
+    pub robe: u16,
     pub state: (u16, u16, u32),
     /// The number of the guild and of its emblem.
     pub guild: (u32, u16),
@@ -534,7 +542,7 @@ pub(crate) fn unit(u: &Unit<'_>, look: Look) -> Bytes {
         .u16(u.hair_color)
         .u16(u.clothes_color)
         .u16(u.head_dir)
-        .u16(0) // robe
+        .u16(u.robe)
         .u32(u.guild.0)
         .u16(u.guild.1)
         .zeros(2 + 4 + 1) // honor, virtue, pk

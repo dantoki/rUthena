@@ -7,8 +7,10 @@ How to install, upgrade and back up a live server. To only try it out, the
 - [Linux service](#linux-service)
 - [Windows](#windows)
 - [Accounts](#accounts)
+- [Change things while it runs](#change-things-while-it-runs)
 - [Move from rAthena](#move-from-rathena)
 - [Upgrade](#upgrade)
+- [Before players come](#before-players-come)
 - [Backups](#backups)
 
 Pick one of the three ways below. All need the ports 6900, 6121, 5121 and 8888 open for
@@ -68,13 +70,34 @@ Win+R, `shell:startup` opens.
 | Command | |
 |---|---|
 | `rusthena add-account NAME` | Asks for a password. `--birth-date YYMMDD` is what the client asks for when a character is deleted; without it, 000000 |
-| `rusthena game-master NAME` | Allows @commands; `--remove` takes it back |
+| `rusthena game-master NAME` | Allows all @commands; `--remove` takes it back |
+| `rusthena group NAME NUMBER` | Puts the account into a group of `conf/groups.yml` |
 | `rusthena ban NAME` | For good, or with `--hours 24` |
 | `rusthena unban NAME` | |
 | `rusthena password NAME` | Asks for a new password |
 | `rusthena reset-pin NAME` | The player chooses a new PIN |
 
-These count from the next login. A player who is in the game stays in it.
+These count from the next login. A player who is in the game stays in it: use `@ban` in the
+game to throw somebody out as well.
+
+In the game, `@ban`, `@block`, `@charban`, `@changesex`, `@accinfo` and the others of rAthena
+do the same. PIN codes are off; `pin = true` in `conf/rusthena.toml` turns them on.
+
+## Change things while it runs
+
+| Command | Reads again | Players |
+|---|---|---|
+| `@reloadscript` | All of `npc`, and those of plugins | Stay where they are; open dialogues end |
+| `@reloadbattleconf` | `conf/battle` and the rates in `conf/rusthena.toml` | Stay where they are |
+| `@reloadmsgconf`, `@reloadmotd` | Messages | Stay where they are |
+| `@reloaditemdb`, `@reloadmobdb`, `@reloadskilldb`, `@reloadatcommand` and the others | All of `db`, `conf/groups.yml` and `conf/atcommands.yml` | Load their map again |
+
+Everything is read and checked first, while the game goes on. If a file is broken, nothing
+changes and the command says what is wrong. Formulas in `rules`, ports and the database need
+a restart.
+
+The script commands `query_sql` and `query_logsql` need MariaDB. They see Rusthena's own
+tables, which are not those of rAthena.
 
 ## Move from rAthena
 
@@ -112,6 +135,20 @@ start with them any more, so going back needs the backup from before.
 
 Your config, your plugins and every file you changed in `conf`, `db`, `npc` and `rules` are
 kept. Where the new version changed the same file, yours stays and the command names it.
+
+## Before players come
+
+- Use MariaDB. `database = "memory"` forgets everything when the server stops.
+- `public_ip` must be the address players use, if the server is behind a router.
+- Give only accounts you trust `game-master`; other helpers get a group of `conf/groups.yml`.
+- `min_chat_delay` in `conf/battle/client.conf` slows down whispers, party and guild chat.
+  Public chat has its own limit.
+- Backups run every night, see below.
+
+If the database is away for a while, players go on and the server saves again and again until
+it works. If the database refuses something for good, the log says so, and what was
+not saved is in a file in the folder `unsaved`. That account stays locked until the next
+start, so nothing can be doubled. Look at the file before you restart.
 
 ## Backups
 

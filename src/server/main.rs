@@ -59,7 +59,9 @@ enum Task {
     Password { name: String },
     /// Let a player who forgot the PIN choose a new one
     ResetPin { name: String },
-    /// Allow an account to use @commands, or forbid it with --remove
+    /// Put an account into a group of conf/groups.yml, which says what it may do
+    Group { name: String, number: u32 },
+    /// Allow an account to use all @commands (group 99), or forbid it with --remove
     GameMaster {
         name: String,
         #[arg(long)]
@@ -131,8 +133,24 @@ async fn main() -> anyhow::Result<()> {
         }
         Task::GameMaster { name, remove } => {
             let (db, _) = find(&config()?, &name).await?;
-            db.set_game_master(&name, !remove).await?;
+            db.set_group(&name, if remove { 0 } else { rusthena_map::ADMIN }).await?;
             println!("{name} {} a game master from the next login", if remove { "is no longer" } else { "is" });
+            Ok(())
+        }
+        Task::Group { name, number } => {
+            let config = config()?;
+            let mut groups = std::fs::read_to_string("conf/groups.yml").context("reading conf/groups.yml")?;
+            groups += &std::fs::read_to_string("conf/import/groups.yml").unwrap_or_default();
+            let known = groups.lines().filter_map(|l| l.trim_start().strip_prefix("- Id:"));
+            let known: Vec<&str> = known.map(str::trim).collect();
+            ensure!(
+                known.contains(&&*number.to_string()),
+                "there is no group {number} in conf/groups.yml, only {}",
+                known.join(", ")
+            );
+            let (db, _) = find(&config, &name).await?;
+            db.set_group(&name, number).await?;
+            println!("{name} is in group {number} from the next login");
             Ok(())
         }
         Task::Migrate { rathena, ignore_online } => {
@@ -178,18 +196,32 @@ fn new_password() -> anyhow::Result<String> {
 
 async fn run(config: Config) -> anyhow::Result<()> {
     let db = Db::open(&config.database).await?;
-    let _claim = db.claim().await?;
     if config.database == "memory" {
         tracing::warn!("database = \"memory\": everything is lost when the server stops");
-        let hash = password::hash(b"test")?;
-        for name in ["test1", "test2"] {
-            db.create_account(name, &hash, true).await?;
+        // Everyone knows their password, so they are only for this computer.
+        if config.listen.is_loopback() {
+            let hash = password::hash(b"test")?;
+            for name in ["test1", "test2"] {
+                db.create_account(name, &hash, true).await?;
+            }
+            db.set_group("test1", rusthena_map::ADMIN).await?;
+            info!("created accounts test1 (game master) and test2, password: test");
+        } else {
+            info!("no test accounts, as others can reach {}; for them, set listen = \"127.0.0.1\"", config.listen);
         }
-        db.set_game_master("test1", true).await?;
-        info!("created accounts test1 (game master) and test2, password: test");
+        // One more game master, as name:password.
+        if let Ok(own) = std::env::var("RUSTHENA_TRY_ACCOUNT") {
+            let (name, secret) = own.split_once(':').context("RUSTHENA_TRY_ACCOUNT is name:password")?;
+            db.create_account(name, &password::hash(secret.as_bytes())?, true).await?;
+            db.set_group(name, rusthena_map::ADMIN).await?;
+            info!("created the game master {name}");
+        }
     }
     let server = Server::start(config, db).await?;
-    shutdown_requested().await?;
+    tokio::select! {
+        result = shutdown_requested() => result?,
+        () = server.ended() => {}
+    }
     info!("stopping");
     server.stop().await?;
     info!("all players saved");

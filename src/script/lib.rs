@@ -11,4 +11,4 @@ pub mod vm;
 
 pub use compile::{Names, Program, compile};
 pub use value::{Scope, Symbol, Value, VarRef, Vars};
-pub use vm::{Flow, Host, ScriptError, Stop, Thread};
+pub use vm::{Args, Flow, Host, ScriptError, Stop, Thread};

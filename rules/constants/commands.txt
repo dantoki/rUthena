@@ -666,3 +666,7 @@ permission_remove i?
 mesitemicon v??
 meshyperlink ss
 mesemotion i
+defpattern iss
+activatepset i
+deactivatepset i
+deletepset i

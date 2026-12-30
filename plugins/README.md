@@ -17,8 +17,8 @@ the server says so and does not start until you decide.
 
 While the server runs, game masters can use `@plugins` to list plugins and
 `@reloadplugins` to load new code. If something is wrong with the new code, the
-old one stays. Changes to `conf/rusthena.toml`, `db/`, `npc/` and new script commands
-need a restart.
+old one stays. The plugin's `npc/` also needs `@reloadscript`, its `db/` a command such as
+`@reloaditemdb`. Changes to `conf/rusthena.toml` and new script commands need a restart.
 
 ## What is in the folder
 

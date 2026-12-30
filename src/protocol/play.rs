@@ -9,6 +9,46 @@ use crate::wire::Writer;
 
 // Units
 
+/// What a monster or an NPC wears that looks like a player, or like another
+/// monster.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Dress {
+    pub class: u16,
+    pub hair_style: u16,
+    pub hair_color: u16,
+    pub clothes_color: u16,
+    pub weapon: u32,
+    pub shield: u32,
+    pub head_low: u16,
+    pub head_top: u16,
+    pub head_mid: u16,
+    pub robe: u16,
+    pub body: u16,
+    pub male: bool,
+    pub sitting: bool,
+}
+
+impl Dress {
+    fn unit(&self) -> Unit<'static> {
+        Unit {
+            job: self.class,
+            hair_style: self.hair_style,
+            hair_color: self.hair_color,
+            clothes_color: self.clothes_color,
+            weapon: self.weapon,
+            shield: self.shield,
+            head_low: self.head_low,
+            head_top: self.head_top,
+            head_mid: self.head_mid,
+            robe: self.robe,
+            body: self.body,
+            male: self.male,
+            sitting: self.sitting,
+            ..Unit::default()
+        }
+    }
+}
+
 pub struct MobView<'a> {
     pub id: u32,
     pub class: u16,
@@ -22,6 +62,7 @@ pub struct MobView<'a> {
     pub state: (u16, u16, u32),
     /// The guild it fights for and the number of its emblem.
     pub guild: (u32, u16),
+    pub dress: Option<&'a Dress>,
 }
 
 pub fn mob(m: &MobView<'_>, look: Look) -> Bytes {
@@ -30,22 +71,30 @@ pub fn mob(m: &MobView<'_>, look: Look) -> Bytes {
             kind: 5,
             id: m.id,
             speed: m.speed,
-            job: m.class,
             level: m.level,
             name: m.name,
             hp: m.hp,
             boss: m.boss,
             state: m.state,
             guild: m.guild,
-            ..Unit::default()
+            ..m.dress.map_or(Unit { job: m.class, ..Unit::default() }, Dress::unit)
         },
         look,
     )
 }
 
 /// Flags show the emblem of a guild: its number and that of the emblem.
-pub fn npc(id: u32, sprite: u16, name: &[u8], guild: (u32, u16), look: Look) -> Bytes {
-    unit(&Unit { kind: 6, id, speed: 200, job: sprite, name, guild, ..Unit::default() }, look)
+pub fn npc(
+    id: u32,
+    sprite: u16,
+    name: &[u8],
+    speed: u16,
+    guild: (u32, u16),
+    dress: Option<&Dress>,
+    look: Look,
+) -> Bytes {
+    let unit_look = dress.map_or(Unit { job: sprite, ..Unit::default() }, Dress::unit);
+    unit(&Unit { kind: 6, id, speed, name, guild, ..unit_look }, look)
 }
 
 /// The guild or the emblem of someone in sight changed.

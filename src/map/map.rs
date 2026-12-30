@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use rusthena_cpp::Value;
-use rusthena_plugins::{Hook, Who};
+use rusthena_plugins::Hook;
 use rusthena_protocol::client::MapRequest;
 use rusthena_protocol::play::{self, FloorItemView};
 use rusthena_protocol::server::{self, Look, Vanish, param};
@@ -25,8 +25,9 @@ use crate::ids::{IdMap, IdSet};
 use crate::mob::{Monster, THINK_MS, Wave};
 use crate::npc::{Kind, Npc, Setup, Spawn};
 use crate::path::{Dir, PathFinder};
-use crate::pc::{Player, Saved, Stack, Walk};
+use crate::pc::{ADMIN, Player, Saved, Stack, Walk};
 use crate::plugins::Instances;
+use crate::rules::command::{BY_PLAYER, Master, Visit};
 use crate::rules::{Engine, Group};
 use crate::talk::{Event, Running, Standing, Wait};
 use crate::worker::LeaveReason;
@@ -78,8 +79,28 @@ pub enum Effect {
     /// Makes the maps of a new instance, on the worker that runs this.
     OpenInstance(u32),
     EndInstance(u32, End),
+    /// Sends a script command to the map it is about.
+    Errand(Box<crate::errand::Errand>),
+    /// Sends an `@command` to the map of the one it is about.
+    Visit(Visit),
+    /// A script on this map asks the database.
+    Ask {
+        map: String,
+        ticket: u32,
+        text: String,
+    },
+    /// Scripts changed items or monsters.
+    ChangeTables,
+    /// Runs an `@command` on all maps and adds up the answers.
+    Gather(Master, Vec<u8>),
     /// Loads plugins again and tells this client how it went.
     ReloadPlugins(Outbox),
+    /// Reads files again, for a command and what follows it.
+    Reload {
+        answer: Outbox,
+        command: String,
+        about: String,
+    },
 }
 
 /// What scripts can do to a map, possibly one on another worker.
@@ -99,6 +120,8 @@ pub enum Order {
         event: Option<Arc<str>>,
     },
     Show(Bytes),
+    /// To those between two corners.
+    ShowIn((Pos, Pos), Bytes),
     /// Moves everyone inside the corners away.
     WarpAll {
         area: Option<(Pos, Pos)>,
@@ -113,6 +136,16 @@ pub enum Order {
         item: Stack,
         pos: Pos,
     },
+    /// NPCs and monsters that came while the server runs. Whether their
+    /// `OnInit` has to run.
+    Add(Box<Setup>, bool),
+    RemoveNpc(u32),
+    /// Wakes the scripts of an NPC that sleep.
+    Wake(u32),
+    /// Lets players of this map run a script as well.
+    Join(Box<crate::waiting::Joining>),
+    /// Takes away the monsters of a script file.
+    RemoveSpawns(Arc<str>),
 }
 
 #[derive(Debug, Clone)]
@@ -129,10 +162,11 @@ pub enum NpcChange {
         from: Option<u64>,
     },
     StopTimer,
+    /// Events of its timer are about this player from now on.
+    AttachTimer(Option<u32>),
     SetTimer(u64),
     /// Shows the emblem of this guild, or none for 0.
     Flag(u32),
-    Remove,
 }
 
 /// An item on the floor before it has a place.
@@ -205,10 +239,16 @@ pub struct Map {
     pub(crate) instance_vars: Vars,
     /// Scripts without a player that wait for a time.
     pub(crate) sleeping: Vec<(u64, Running)>,
+    /// Players who are to run a script that others run already.
+    pub(crate) joining: Vec<(u32, Running)>,
+    /// NPCs that are there for one player.
+    pub(crate) guides: Vec<crate::copies::Guide>,
     pub(crate) events: VecDeque<Event>,
     /// NPCs whose timer runs.
     pub(crate) timers: IdSet,
     pub effects: Vec<Effect>,
+    /// The player on another map that a script command was about.
+    pub(crate) elsewhere: Option<u32>,
     pub(crate) exits: Option<Arc<crate::worker::Exits>>,
     /// Which side is tried first when someone has to make room.
     east_first: bool,
@@ -261,9 +301,12 @@ impl Map {
             flags,
             instance_vars: Vars::default(),
             sleeping: Vec::new(),
+            joining: Vec::new(),
+            guides: Vec::new(),
             events: VecDeque::new(),
             timers: HashSet::default(),
             effects: Vec::new(),
+            elsewhere: None,
             exits: None,
             east_first: false,
         };
@@ -274,7 +317,7 @@ impl Map {
         map
     }
 
-    fn place_npc(&mut self, npc: Arc<Npc>) {
+    pub(crate) fn place_npc(&mut self, npc: Arc<Npc>) {
         self.npc_grid.add(npc.id, npc.pos);
         if npc.touch.is_some() {
             self.touchable.push(npc.id);
@@ -284,7 +327,9 @@ impl Map {
 
     /// Whether anything can happen here without a request.
     pub fn is_active(&self) -> bool {
-        !(self.players.is_empty() && self.sleeping.is_empty() && self.events.is_empty() && self.timers.is_empty())
+        let waits =
+            !(self.sleeping.is_empty() && self.joining.is_empty() && self.events.is_empty() && self.timers.is_empty());
+        waits || !self.players.is_empty() || !self.guides.is_empty()
     }
 
     pub fn player(&self, id: u32) -> Option<&Player> {
@@ -328,7 +373,7 @@ impl Map {
             player.recalculate(&self.game.data);
             let pos = player.pos();
             player.send(server::map_account(player.id()));
-            player.send(server::inventory_expansion());
+            player.send(server::inventory_expansion((player.places - crate::pc::SLOTS) as u16));
             player.send(server::map_accepted(now as u32, pos, player.dir as u8));
             if !player.ruled {
                 player.send(server::friends_empty());
@@ -337,12 +382,24 @@ impl Map {
         // Clients only know the map that an instance copies.
         let source = self.dungeon.as_ref().and_then(|d| d.place(&self.name)).map(|p| p.source.as_str());
         player.send(server::change_map(source.unwrap_or(&self.name), player.pos()));
-        self.players.insert(player.id(), player);
+        let id = player.id();
+        self.players.insert(id, player);
+        self.note_talk(id);
         self.count_players();
     }
 
     pub fn leave(&mut self, id: u32, how: Vanish) -> Option<Player> {
-        self.leave_rules(id, how == Vanish::LoggedOut);
+        // Even if the rules crash, the player leaves with what is known.
+        let left = crate::reload::guarded("leaving", &self.name.clone(), || {
+            self.leave_rules(id, how == Vanish::LoggedOut);
+        });
+        if left.is_none() {
+            self.recover();
+            self.engine.units.remove(&id);
+            self.engine.marked.remove(&id);
+            self.engine.saves.retain(|saved| *saved != id);
+            self.drop_timers(id);
+        }
         let mut player = self.players.remove(&id)?;
         if player.loaded {
             self.player_grid.remove(id, player.pos());
@@ -351,6 +408,7 @@ impl Map {
         player.walk = None;
         player.loaded = false;
         if how == Vanish::LoggedOut {
+            self.dismiss_guides_of(player.saved.character.id);
             self.choose_return(&mut player.saved);
         }
         self.count_players();
@@ -454,6 +512,11 @@ impl Map {
             MapRequest::Equip { slot, location } => self.equip(id, slot, location),
             MapRequest::Unequip { slot } => self.unequip(id, slot),
             MapRequest::RaiseStat { stat, by } => self.raise_stat(id, stat, by),
+            MapRequest::Emotion(kind) if ruled => {
+                const EMOTION: u16 = 0x00bf;
+                let [low, high] = EMOTION.to_le_bytes();
+                self.rule_request(id, &[low, high, kind], now);
+            }
             MapRequest::Emotion(kind) => {
                 self.show(pos, 0, &play::emotion(id, kind));
             }
@@ -493,8 +556,11 @@ impl Map {
         self.show_surroundings(id, None, pos, now);
         self.show_things(id, None, pos);
         self.arrived(id, first);
+        let renewed = self.players.get_mut(&id).is_some_and(|p| std::mem::take(&mut p.reopens));
+        if first || renewed {
+            self.reopen_shop(id, renewed);
+        }
         if first {
-            self.reopen_shop(id);
             self.player_events(id, "OnPCLoginEvent");
             self.after(Hook::AfterLogin, &[id], "");
         }
@@ -503,6 +569,7 @@ impl Map {
             self.player_events(id, "OnPCLoadMapEvent");
         }
         self.touch(id);
+        self.follow_on(id);
     }
 
     // Movement
@@ -694,6 +761,25 @@ impl Map {
         self.touch(id);
     }
 
+    /// Sends a player to a map, unless the rules say no: the number is one of
+    /// rAthena's `e_setpos`, 0 if all is well.
+    pub(crate) fn warp(&mut self, id: u32, map: String, pos: Pos) -> i64 {
+        if self.players.contains_key(&id)
+            && let Some(number) = self.game.map_number(&map)
+        {
+            let refused = self.with_rules(|here| {
+                let Some(unit) = here.unit(id) else { return 0 };
+                let args = &mut [Value::Obj(unit), Value::Int(number.into())];
+                here.rule("host_may_leave", args).int().unwrap_or(0)
+            });
+            if refused != 0 {
+                return refused;
+            }
+        }
+        self.effects.push(Effect::Warp { account_id: id, map, pos });
+        0
+    }
+
     /// Triggers portals and touch areas. Returns whether the walk ends here.
     pub(crate) fn touch(&mut self, id: u32) -> bool {
         let Some(player) = self.players.get(&id).filter(|p| !p.is_dead()) else {
@@ -715,7 +801,7 @@ impl Map {
             if player.script.is_some() {
                 return false;
             }
-            self.effects.push(Effect::Warp { account_id: id, map: map.clone(), pos: *to });
+            self.warp(id, map.clone(), *to);
             if let Some(player) = self.players.get_mut(&id) {
                 player.walk = None;
             }
@@ -791,7 +877,7 @@ impl Map {
 
     /// NPCs, monsters and items that come into view of a player who was at
     /// `from`, or was not here before.
-    fn show_surroundings(&self, id: u32, from: Option<Pos>, to: Pos, now: u64) {
+    pub(crate) fn show_surroundings(&self, id: u32, from: Option<Pos>, to: Pos, now: u64) {
         let Some(player) = self.players.get(&id) else {
             return;
         };
@@ -801,7 +887,7 @@ impl Map {
         let reach = SIGHT + from.map_or(0, |from| distance(from, to));
         for npc in self.npc_grid.around(to, reach).filter_map(|id| self.npcs.get(&id)) {
             match change(npc.pos) {
-                (false, true) if npc.visible_to(player) => npc.look().into_iter().for_each(|p| player.send(p)),
+                (false, true) if npc.visible_to(player) => npc.look(now).into_iter().for_each(|p| player.send(p)),
                 (true, false) if npc.visible_to(player) => gone(npc.npc.id),
                 _ => {}
             }
@@ -883,16 +969,6 @@ impl Map {
             player.link.outbox.disconnect();
             return;
         };
-        let command = message.strip_prefix(b"@").map(|line| String::from_utf8_lossy(line).into_owned());
-        if player.saved.game_master
-            && let Some(command) = &command
-        {
-            return self.game_master(id, command, now);
-        }
-        // The only command that everyone has.
-        if command.as_deref().is_some_and(|c| c.eq_ignore_ascii_case("autotrade") || c.eq_ignore_ascii_case("at")) {
-            return self.autotrade(id);
-        }
         let refill = now.saturating_sub(player.chat_refilled) / CHAT_REFILL_MS;
         if refill > 0 {
             player.chat_tokens = CHAT_BURST.min(player.chat_tokens.saturating_add(refill as u32));
@@ -901,11 +977,16 @@ impl Map {
         if message.is_empty() || message.len() > MAX_CHAT || player.chat_tokens == 0 {
             return;
         }
-        player.chat_tokens -= 1;
-        if let Some(command) = &command
-            && self.try_plugin_command(id, command, Who::Everyone)
-        {
-            return;
+        // A game master may be in a hurry.
+        if player.saved.group < ADMIN {
+            player.chat_tokens -= 1;
+        }
+        if message.starts_with(b"@") || message.starts_with(b"#") {
+            let message = message.to_vec();
+            self.clock = now;
+            if self.command(id, &message, BY_PLAYER) {
+                return;
+            }
         }
         let mut text = text.to_vec();
         if self.plugins.has(Hook::BeforeChat) {
@@ -921,6 +1002,7 @@ impl Map {
         };
         player.send(server::chat_own(&text));
         self.show(player.pos(), id, &server::chat_from(id, &text));
+        self.listen(id, &text, now);
     }
 
     // Items on the floor
@@ -990,6 +1072,8 @@ impl Map {
                 }
             }
             Order::Npc { id, change } => self.change_npc(id, change, now),
+            Order::Wake(npc) => self.wake(npc),
+            Order::Join(joining) => self.join(&joining),
             Order::Monsters(wave) => {
                 self.add_wave(&wave, now);
             }
@@ -1000,24 +1084,42 @@ impl Map {
                     self.remove_monster(id, Vanish::Died, now);
                 }
             }
+            Order::ShowIn((a, b), packet) => {
+                let inside = |p: &&Player| (a.x..=b.x).contains(&p.pos().x) && (a.y..=b.y).contains(&p.pos().y);
+                self.players.values().filter(|p| p.loaded).filter(inside).for_each(|p| p.send(packet.clone()));
+            }
             Order::Show(packet) => self.players.values().filter(|p| p.loaded).for_each(|p| p.send(packet.clone())),
             Order::WarpAll { area, map, pos } => {
                 let inside = |p: &&Player| {
                     let at = p.pos();
                     area.is_none_or(|(a, b)| (a.x..=b.x).contains(&at.x) && (a.y..=b.y).contains(&at.y))
                 };
-                let ids = self.players.values().filter(inside).map(Player::id);
-                self.effects.extend(ids.map(|account_id| Effect::Warp { account_id, map: map.clone(), pos }));
+                let ids: Vec<u32> = self.players.values().filter(inside).map(Player::id).collect();
+                for id in ids {
+                    self.warp(id, map.clone(), pos);
+                }
             }
+            Order::Add(setup, starts) => {
+                let npcs = setup.npcs.clone();
+                self.add_setup(*setup, now, true);
+                if starts {
+                    let start = |npc: &Arc<Npc>| Some(Event { label: npc.label("OnInit")?, npc: npc.clone() });
+                    self.events.extend(npcs.iter().filter_map(start));
+                }
+            }
+            Order::RemoveNpc(id) => self.remove_npc(id),
+            Order::RemoveSpawns(file) => self.remove_spawns(&file, now),
             Order::DropItem { item: stack, pos } => {
                 self.drop_item(Floor { stack, pos, owners: vec![] }, now);
             }
             Order::Flag { name, value: Some(value) } => {
                 self.tell_flag(&name, Some(&value));
+                self.game.flags.change(&self.name, &name, Some(&value));
                 self.flags.insert(name, value);
             }
             Order::Flag { name, value: None } => {
                 self.tell_flag(&name, None);
+                self.game.flags.change(&self.name, &name, None);
                 self.flags.remove(&name);
             }
         }

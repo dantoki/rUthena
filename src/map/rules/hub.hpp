@@ -177,6 +177,66 @@ void host_save() {
 		guild_db.erase(id);
 }
 
+// Items of a guild that members who left had with them. They are put into the
+// storage when it opens the next time, as far as there is room.
+struct host_items { std::vector<struct item> items; };
+struct host_due { int32 guild_id; };
+enum { BOUND_GONE = 0, BOUND_HERE = 1, BOUND_MISSED = 2 };
+void host_bound(int32 fd) {
+	int32 guild_id = RFIFOL(fd, 4), char_id = RFIFOL(fd, 8), how = RFIFOL(fd, 12);
+	struct s_person person;
+	if (how == BOUND_HERE) {
+		struct host_items due;
+		record_load("guild_due", guild_id, &due);
+		for (int32 at = 16; at + sizeof(struct item) <= RFIFOW(fd, 2); at += sizeof(struct item)) {
+			struct item item;
+			memcpy(&item, RFIFOP(fd, at), sizeof(struct item));
+			due.items.push_back(item);
+		}
+		record_save("guild_due", guild_id, &due);
+	} else if (how == BOUND_MISSED || !person_get(char_id, &person) || person.server <= 0) {
+		// Taken from them when they come back.
+		struct host_due due;
+		due.guild_id = guild_id;
+		record_save("bound_due", char_id, &due);
+	}
+}
+void host_bound_online(uint32 char_id) {
+	struct host_due due;
+	struct s_person person;
+	if (!record_load("bound_due", char_id, &due) || !person_get(char_id, &person) || person.server <= 0)
+		return;
+	WFIFOHEAD(person.server, 10);
+	WFIFOW(person.server, 0) = 0x3f0a;
+	WFIFOL(person.server, 2) = char_id;
+	WFIFOL(person.server, 6) = due.guild_id;
+	WFIFOSET(person.server, 10);
+	record_delete("bound_due", char_id);
+}
+void host_bound_into(int32 guild_id, struct s_storage* stor, int32 most) {
+	struct host_items due;
+	if (!record_load("guild_due", guild_id, &due))
+		return;
+	struct host_items left;
+	int32 at = 0;
+	for (int32 i = 0; i < due.items.size(); i++) {
+		while (at < most && stor->u.items_guild[at].nameid != 0)
+			at++;
+		if (at < most) {
+			memcpy(&stor->u.items_guild[at], &due.items[i], sizeof(struct item));
+			stor->amount++;
+		} else
+			left.items.push_back(due.items[i]);
+	}
+	if (left.items.size() == due.items.size())
+		return;
+	stor->id = guild_id;
+	record_save("guild_storage", guild_id, stor);
+	if (left.items.empty())
+		record_delete("guild_due", guild_id);
+	else
+		record_save("guild_due", guild_id, &left);
+}
 // Guild storage. Only one player can have it open, on whichever map.
 std::unordered_map<int32, int32> storage_users;
 bool mapif_parse_LoadGuildStorage(int32 fd) {
@@ -189,6 +249,7 @@ bool mapif_parse_LoadGuildStorage(int32 fd) {
 	if (there) {
 		storage_users[guild_id] = account_id;
 		record_load("guild_storage", guild_id, &stor);
+		host_bound_into(guild_id, &stor, inter_guild_storagemax(guild_id));
 	}
 	// Only the items: a whole s_storage is too long for a packet.
 	int32 count = 0, size = sizeof(struct item);
@@ -486,6 +547,65 @@ int32 mail_fromsql(uint32 char_id, struct mail_data* md) {
 	return 1;
 }
 void mapif_parse_Mail_read(int32 fd) { host_mail_status(RFIFOL(fd, 2), MAIL_READ); }
+// What was taken out of letters and is on its way to its player. The map says
+// what of it could not be given, which goes back.
+struct host_taken { int32 mail_id; uint32 char_id; int32 zeny; std::vector<struct item> items; };
+std::vector<host_taken> host_on_the_way;
+void host_put_back(struct host_taken& back) {
+	if (back.zeny <= 0 && back.items.empty())
+		return;
+	struct mail_message msg;
+	bool there = mail_loadmessage(back.mail_id, &msg) && msg.dest_id == back.char_id;
+	if (!there) {
+		struct s_person person;
+		memset(&msg, 0, sizeof(struct mail_message));
+		msg.dest_id = back.char_id;
+		if (person_get(back.char_id, &person))
+			safestrncpy(msg.dest_name, person.name, NAME_LENGTH);
+		safestrncpy(msg.send_name, "Server", NAME_LENGTH);
+		safestrncpy(msg.title, "Not received", MAIL_TITLE_LENGTH);
+		msg.type = MAIL_INBOX_NORMAL;
+		msg.timestamp = time(nullptr);
+	}
+	msg.status = MAIL_UNREAD;
+	msg.zeny += back.zeny;
+	int32 at = 0;
+	for (int32 i = 0; i < back.items.size(); i++) {
+		while (at < MAIL_MAX_ITEM && msg.item[at].nameid != 0)
+			at++;
+		if (at < MAIL_MAX_ITEM)
+			memcpy(&msg.item[at], &back.items[i], sizeof(struct item));
+	}
+	if (there)
+		record_save("mail", back.mail_id, &msg);
+	else
+		mail_savemessage(&msg);
+}
+void host_mail_given(int32 fd) {
+	int32 mail_id = RFIFOL(fd, 4);
+	for (int32 i = 0; i < host_on_the_way.size(); i++) {
+		if (host_on_the_way[i].mail_id != mail_id)
+			continue;
+		struct host_taken back;
+		back.mail_id = mail_id;
+		back.char_id = host_on_the_way[i].char_id;
+		back.zeny = RFIFOL(fd, 8);
+		for (int32 at = 12; at + sizeof(struct item) <= RFIFOW(fd, 2); at += sizeof(struct item)) {
+			struct item item;
+			memcpy(&item, RFIFOP(fd, at), sizeof(struct item));
+			back.items.push_back(item);
+		}
+		host_on_the_way.erase(host_on_the_way.begin() + i);
+		host_put_back(back);
+		return;
+	}
+}
+// The server ends, and nobody will take what is still on its way.
+void host_stop() {
+	for (struct host_taken& taken : host_on_the_way)
+		host_put_back(taken);
+	host_on_the_way.clear();
+}
 void mapif_Mail_getattach(int32 fd, uint32 char_id, int32 mail_id, int32 type) {
 	struct mail_message msg;
 	if (!mail_loadmessage(mail_id, &msg) || msg.dest_id != char_id)
@@ -510,6 +630,15 @@ void mapif_Mail_getattach(int32 fd, uint32 char_id, int32 mail_id, int32 type) {
 	if (!any)
 		return;
 	record_save("mail", mail_id, &left);
+	struct host_taken taken;
+	taken.mail_id = mail_id;
+	taken.char_id = char_id;
+	taken.zeny = msg.zeny;
+	for (int32 i = 0; i < MAIL_MAX_ITEM; i++) {
+		if (msg.item[i].nameid > 0 && msg.item[i].amount > 0)
+			taken.items.push_back(msg.item[i]);
+	}
+	host_on_the_way.push_back(taken);
 	WFIFOHEAD(fd, sizeof(struct item) * MAIL_MAX_ITEM + 16);
 	WFIFOW(fd, 0) = 0x384a;
 	WFIFOW(fd, 2) = sizeof(struct item) * MAIL_MAX_ITEM + 16;
@@ -787,6 +916,8 @@ void host_packet(int32 fd) {
 		case 0x3f04: host_storage_log(fd, RFIFOL(fd, 2), RFIFOL(fd, 6)); break;
 		case 0x3f05: host_friends(fd); break;
 		case 0x3f06: host_clan_change(fd); break;
+		case 0x3f08: host_mail_given(fd); break;
+		case 0x3f09: host_bound(fd); break;
 		case 0x3f10: host_pass_on(fd); break;
 		default: inter_parse_frommap(fd);
 	}
@@ -795,6 +926,7 @@ void host_online(uint32 char_id, int32 party_id, int32 guild_id) {
 	inter_guild_CharOnline(char_id, guild_id);
 	inter_party_CharOnline(char_id, party_id);
 	host_unfriended_online(char_id);
+	host_bound_online(char_id);
 }
 void host_offline(uint32 char_id, uint32 account_id, int32 party_id, int32 guild_id) {
 	inter_party_CharOffline(char_id, party_id);

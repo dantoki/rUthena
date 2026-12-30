@@ -75,7 +75,10 @@ pub struct Parties(Mutex<HashMap<u32, Entry>>);
 impl Parties {
     /// `None` if there is no such task.
     pub async fn answer(&self, shared: &Shared, task: &str, account: u32, form: &Form) -> anyhow::Result<Option<Json>> {
+        // It comes back with every entry of the list.
+        const MOST_NAME: usize = 64;
         let world = form.text("WorldName")?;
+        ensure!(world.len() <= MOST_NAME, "this is no name of a world");
         if task == "add" {
             let mut entry = Entry::read(form, account)?;
             entry.character = form.number("GID")?;

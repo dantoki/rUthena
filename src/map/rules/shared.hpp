@@ -89,15 +89,6 @@ char* strcat(char* to, const char* from) {
 	strcpy(to, text.c_str());
 	return to;
 }
-const char* stristr(const char* text, const char* part) {
-	std::string a = text;
-	std::string b = part;
-	for (int32 i = 0; i < a.length(); i++)
-		a[i] = tolower(a[i]);
-	for (int32 i = 0; i < b.length(); i++)
-		b[i] = tolower(b[i]);
-	return strstr(a.c_str(), b.c_str());
-}
 void ShowDump(const void* buffer, size_t length) { }
 #define TOB(n) ((uint8)((n) & UINT8_MAX))
 #define TOW(n) ((uint16)((n) & UINT16_MAX))
@@ -133,7 +124,7 @@ bool safe_addition(int64 a, int64 b, int64& result) {
 	result = a + b;
 	return false;
 }
-int32 strtoint32def(const char* text, int32 other) { return text[0] == '\0' ? other : atoi(text); }
+int32 strtoint32def(const char* text, int32 other = 0) { return text[0] == '\0' ? other : atoi(text); }
 // Clans, as in the original tables.
 struct host_clan { int32 id; const char* name; const char* master; const char* map; };
 const struct host_clan host_clans[] = {

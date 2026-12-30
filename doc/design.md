@@ -196,6 +196,5 @@ fighting has not been compared yet.
 - Play with the real client first: all windows, every job, a siege.
 - Passwords cross the network unencrypted, because the client sends them that way.
 - There are no metrics; the log is all there is.
-- Not finished: most @commands and `groups.yml`, battleground queue, shop
-  catalog across maps, walls made by scripts, expelling a guild member who stands in a
-  castle on another map.
+- Not finished: battleground queue across maps, shop catalog across maps, script commands
+  that ask about another map, expelling a guild member who stands in a castle on another map.

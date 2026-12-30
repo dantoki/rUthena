@@ -88,6 +88,14 @@ pub(crate) struct Engine {
     pub things: IdMap<Thing>,
     /// Shops somebody used, and the version of their goods.
     pub shops: IdMap<(Obj, Option<u64>)>,
+    /// What the records of NPCs were told last.
+    pub npcs: IdMap<super::looks::Told>,
+    /// NPCs that rules have asked for since the map took over their changes.
+    pub used_npcs: Vec<u32>,
+    /// NPCs that show more than themselves, such as a waiting room.
+    pub special_npcs: HashSet<u32>,
+    /// NPCs that may show a sign for their quest.
+    pub quest_npcs: HashSet<u32>,
     /// The server ends, and shops open again with the next one.
     pub stopping: bool,
     pub grid: Grid,
@@ -113,7 +121,10 @@ pub(crate) struct Engine {
     /// The number of this map.
     number: Option<u16>,
     /// Other maps that rules asked for: little more than their names.
-    others: HashMap<u16, Obj>,
+    /// Set once the map has its first flags.
+    started: bool,
+    /// Records of other maps, and which state of the flags they have.
+    others: HashMap<u16, (Obj, u64)>,
     /// Whether players may log in again inside of instances.
     pub returns: bool,
     /// How many changes to instances the rules here know.
@@ -133,6 +144,12 @@ pub(crate) struct Engine {
     pub moving: bool,
     /// The script whose command runs right now.
     pub caller: Option<super::script::Caller>,
+    /// The `@command` that runs right now, and who gave it from elsewhere.
+    pub command: Option<super::command::Running>,
+    pub guest: Option<super::command::Guest>,
+    /// Players who began or ended to talk to an NPC, which the rules have to
+    /// know: there is no trading meanwhile.
+    pub talks: Vec<u32>,
     /// The script of the item that is used right now and, once the rules want
     /// it to run, how strong they say potions are.
     pub item_script: Option<(i64, Option<i64>)>,
@@ -148,6 +165,8 @@ pub(crate) struct Engine {
     pub from_hub: bool,
     /// What this map knows of the castles.
     castles: u64,
+    /// The version of the bound commands the rules know.
+    pub(super) bindings: u64,
     /// Parties and guilds whose data is here.
     groups: HashSet<(Group, u32)>,
     next_second: u64,
@@ -161,7 +180,7 @@ pub(crate) struct Engine {
 
 /// Fields of players that both sides change: the part of the record and the
 /// name there.
-const PLAYER: [(&str, &str); 36] = [
+const PLAYER: [(&str, &str); 38] = [
     ("", "x"),
     ("", "y"),
     ("ud", "walktimer"),
@@ -198,6 +217,8 @@ const PLAYER: [(&str, &str); 36] = [
     ("status", "option"),
     ("battle_status", "ap"),
     ("", "guild_emblem_id"),
+    ("", "partyspy"),
+    ("", "guildspy"),
 ];
 /// The first fields say where a unit is; only the map changes them.
 const PLACE: usize = 3;
@@ -258,6 +279,8 @@ fn player_values(p: &Player) -> [i64; PLAYER.len()] {
         c.effect_state.into(),
         c.ap.into(),
         c.emblem.into(),
+        p.spies[0].into(),
+        p.spies[1].into(),
     ]
 }
 
@@ -293,6 +316,7 @@ fn change_player(p: &mut Player, field: usize, value: i64) {
         32 => p.move_ready = value.max(0) as u64,
         34 => c.ap = number(),
         35 => c.emblem = small(),
+        36 | 37 => p.spies[field - 36] = number(),
         _ => {}
     }
 }
@@ -374,19 +398,33 @@ impl Map {
             }
             let data = map.engine.map_data.map_or(Value::Null, Value::Obj);
             map.rule("host_start", &mut [data]);
-            let config = map.program().and_then(|p| p.global(map, "battle_config").ok()).and_then(|c| c.obj().ok());
-            if let Some(config) = config {
-                map.engine.wall_check = map.int(config, "skill_wall_check") > 0;
-                map.engine.same_cell = map.int(config, "skill_eightpath_same_cell") > 0;
-                map.engine.returns = map.int(config, "instance_allow_reconnect") > 0;
+            for (name, value) in map.game.changed_settings() {
+                map.rule_about("host_setting_all", [0; 4], &format!("{name}\n{value}"));
             }
+            if map.game.night.load(std::sync::atomic::Ordering::Relaxed) {
+                map.rule_about("host_night_all", [1, 0, 0, 0], "");
+            }
+            map.read_settings();
             for (name, value) in map.flags.clone() {
                 map.tell_flag(&name, Some(&value));
             }
-            if map.name == NOWHERE || map.npcs.values().any(|s| minds_castles(&s.npc)) {
-                map.rule("host_mind_castles", &mut []);
-            }
+            map.engine.started = true;
+            map.mind_castles();
         });
+    }
+
+    /// Tells the rules whether scripts here have to hear about castles.
+    pub(crate) fn mind_castles(&mut self) {
+        if self.name == NOWHERE || self.npcs.values().any(|s| minds_castles(&s.npc)) {
+            self.rule("host_mind_castles", &mut []);
+        }
+    }
+
+    /// The settings that are asked for too often to look them up each time.
+    pub(crate) fn read_settings(&mut self) {
+        self.engine.wall_check = self.setting("skill_wall_check") > 0;
+        self.engine.same_cell = self.setting("skill_eightpath_same_cell") > 0;
+        self.engine.returns = self.setting("instance_allow_reconnect") > 0;
     }
 
     /// Passes a map flag on to the rules.
@@ -397,9 +435,16 @@ impl Map {
         let Some(number) = program.constant(&flag) else { return };
         let Some(data) = self.engine.map_data else { return };
         self.with_rules(|map| {
-            let args = value.map_or(Value::Null, |v| Value::Int(v.trim().parse().unwrap_or(1)));
-            let args = [Value::Obj(data), Value::Int(number), args];
-            map.rule("host_flag", &mut args.clone());
+            let start = !map.engine.started;
+            let whole = value.map_or(0, |v| v.trim().parse().unwrap_or(1));
+            if start {
+                map.rule("host_flag", &mut [Value::Obj(data), Value::Int(number), Value::Int(whole)]);
+            } else {
+                let on = value.is_some();
+                let text = program.new_text(map, value.unwrap_or_default().to_owned());
+                let args = [Value::Obj(data), Value::Int(number), on.into(), Value::Int(whole), text];
+                map.rule("host_change_flag", &mut args.clone());
+            }
         });
     }
 
@@ -415,7 +460,8 @@ impl Map {
     fn checked(&mut self, result: Result<Value>) -> Value {
         result.unwrap_or_else(|e| {
             let problem = format!("rules: {e}");
-            if self.game.note_problem(&problem) {
+            // Then the command only ended here to go on where the player is.
+            if self.elsewhere.is_none() && self.game.note_problem(&problem) {
                 tracing::warn!("{problem}");
             }
             Value::Null
@@ -485,6 +531,7 @@ impl Map {
         if self.engine.depth == 1 {
             self.look_at_castles();
             self.look_at_instances();
+            self.look_at_talks();
         }
         let result = act(self);
         self.engine.depth -= 1;
@@ -496,6 +543,20 @@ impl Map {
             self.engine.depth = 0;
         }
         result
+    }
+
+    /// Puts things right after a crash in the middle of a rule. Without it
+    /// this map would never take over or save anything again.
+    pub(crate) fn recover(&mut self) {
+        let engine = &mut self.engine;
+        if engine.depth == 0 && !engine.state.running() {
+            return;
+        }
+        engine.depth = 0;
+        engine.state.recover();
+        (engine.moving, engine.from_hub) = (false, false);
+        (engine.caller, engine.command, engine.guest) = (None, None, None);
+        (engine.item_script, engine.next_object) = (None, None);
     }
 
     /// Notes in the record of a map which instance it belongs to.
@@ -512,19 +573,61 @@ impl Map {
         let Some(number) = u16::try_from(number).ok().filter(|n| *n != 0 && Some(*n) != self.engine.number) else {
             return own;
         };
-        if let Some(known) = self.engine.others.get(&number) {
-            return Some(*known);
+        let flags = self.game.flags.version();
+        if let Some((record, known)) = self.engine.others.get(&number).copied() {
+            if known != flags {
+                self.engine.others.insert(number, (record, flags));
+                self.tell_flags_of(number, record);
+            }
+            return Some(record);
         }
         let Some(name) = self.game.map_name(number) else { return own };
         let maps = self.program()?.global(self, "map").ok()?.obj().ok()?;
         let record = self.entry(maps, number.into()).obj().ok()?;
-        self.engine.others.insert(number, record);
+        self.engine.others.insert(number, (record, flags));
         self.set(record, "m", Value::Int(number.into()));
         self.set(record, "index", Value::Int(number.into()));
         self.set_text(record, "name", name.as_bytes());
         self.name_instance(record, &name);
-        self.rule("host_other_map", &mut [Value::Obj(record)]);
+        if let Some(cells) = self.game.cells_of(&name) {
+            self.set(record, "xs", Value::Int(cells.width().into()));
+            self.set(record, "ys", Value::Int(cells.height().into()));
+        }
+        self.tell_flags_of(number, record);
         Some(record)
+    }
+
+    /// Gives the record of another map the flags it has now.
+    fn tell_flags_of(&mut self, number: u16, record: Obj) {
+        self.rule("host_other_map", &mut [Value::Obj(record)]);
+        let Some(name) = self.game.map_name(number) else { return };
+        let Some(program) = self.program() else { return };
+        for (flag, value) in self.game.flags.of(&name) {
+            let Some(flag) = program.constant(&format!("MF_{}", flag.to_ascii_uppercase())) else { continue };
+            let value = value.trim().parse().unwrap_or(1);
+            self.rule("host_flag", &mut [Value::Obj(record), Value::Int(flag), Value::Int(value)]);
+        }
+    }
+
+    /// Notes that a player's dialogue changed.
+    pub(crate) fn note_talk(&mut self, id: u32) {
+        if self.engine.rules.is_some() && !self.engine.talks.contains(&id) {
+            self.engine.talks.push(id);
+        }
+    }
+
+    fn look_at_talks(&mut self) {
+        for id in std::mem::take(&mut self.engine.talks) {
+            let Some(player) = self.players.get(&id) else { continue };
+            let npc = player.script.as_ref().map_or(0, crate::talk::Running::talks_to);
+            if self.engine.units.contains_key(&id) {
+                let Some(unit) = self.unit(id) else { continue };
+                self.rule("host_talk", &mut [Value::Obj(unit), Value::Int(npc.into())]);
+            } else {
+                // Not known to the rules yet.
+                self.engine.talks.push(id);
+            }
+        }
     }
 
     /// Takes over which instances began, changed or ended anywhere.
@@ -535,6 +638,9 @@ impl Map {
             return;
         }
         self.engine.instances = now;
+        // The number of a map that is gone can belong to a new one.
+        let rules = self.engine.rules.clone();
+        self.engine.others.retain(|number, _| rules.as_ref().is_some_and(|r| r.map_name(*number).is_some()));
         for id in self.game.dungeons.since(before) {
             self.rule("host_learn_instance", &mut [Value::Int(id.into())]);
         }
@@ -645,6 +751,7 @@ impl Map {
         }
         self.engine.fresh.clear();
         self.engine.newborn.clear();
+        self.pull_npcs();
         let game = self.game.clone();
         for id in std::mem::take(&mut self.engine.changed) {
             if let Some(player) = self.players.get_mut(&id) {
@@ -663,6 +770,9 @@ impl Map {
     pub(crate) fn unit(&mut self, id: u32) -> Option<Obj> {
         if let Some(thing) = self.engine.things.get(&id) {
             return Some(thing.object);
+        }
+        if let Some(guest) = self.guest(id) {
+            return Some(guest);
         }
         let player = self.players.contains_key(&id);
         if !player && !self.monsters.contains_key(&id) {
@@ -811,8 +921,11 @@ impl Map {
     pub(crate) fn pull_items(&mut self, id: u32) {
         let Some(object) = self.engine.units.get(&id).map(|u| u.object) else { return };
         let Some(items) = self.item_list(object, "inventory", "items_inventory") else { return };
-        let mut all = Vec::with_capacity(crate::pc::SLOTS);
-        for slot in 0..crate::pc::SLOTS {
+        let places = self.part(object, "status").map_or(0, |status| self.int(status, "inventory_slots"));
+        let places = (places.max(0) as usize).clamp(crate::pc::SLOTS, crate::pc::MOST_SLOTS);
+        let held = self.engine.units.get(&id).map_or(0, |u| u.items.len());
+        let mut all = Vec::with_capacity(places);
+        for slot in 0..places.max(held).min(crate::pc::MOST_SLOTS) {
             let place = self.entry(items, slot).obj().ok();
             all.push(place.and_then(|p| self.read_item(p)));
         }
@@ -822,9 +935,9 @@ impl Map {
         if let Some(unit) = self.engine.units.get_mut(&id) {
             unit.items.clone_from(&all);
         }
-        if let Some(player) = self.players.get_mut(&id)
-            && player.saved.inventory != all
-        {
+        let Some(player) = self.players.get_mut(&id) else { return };
+        player.places = places;
+        if player.saved.inventory != all {
             player.saved.inventory = all;
             player.weigh(&self.game.data);
             player.dress_up(&self.game.data);
@@ -859,6 +972,15 @@ impl Map {
             return;
         }
         self.note_effects(id);
+        if let Some(object) = self.engine.units.get(&id).map(|u| u.object) {
+            let (class, level) = (self.int(object, "mob_id"), self.int(object, "level"));
+            let dressed = self.int(object, "vd_changed") != 0;
+            let Some(monster) = self.monsters.get_mut(&id) else { return };
+            monster.level = level.clamp(1, u16::MAX.into()) as u16;
+            if dressed || i64::from(monster.mob.id) != class {
+                self.reread_monster(id);
+            }
+        }
         // Whoever hit a monster draws its attention.
         let Some(object) = self.engine.units.get(&id).map(|u| u.object) else { return };
         let attacker = self.int(object, "attacked_id");
@@ -971,7 +1093,7 @@ impl Map {
             self.set(object, name, Value::Int(value));
         }
         self.set(object, "mapindex", Value::Int(number));
-        self.set(object, "group_id", Value::Int(if saved.game_master { 99 } else { 0 }));
+        self.set(object, "group_id", Value::Int(saved.group.into()));
         // Known from here on, so that the rules find the player while they
         // work out its values.
         self.engine.units.insert(id, Unit { object, parts: vec![], seen: vec![], items: vec![] });
@@ -1028,7 +1150,7 @@ impl Map {
     }
 
     /// Otherwise it stays until all that is left over is looked for.
-    fn free(&mut self, object: Obj) {
+    pub(super) fn free(&mut self, object: Obj) {
         if let Some(program) = self.program() {
             program.free(self, object);
         }
@@ -1220,11 +1342,16 @@ impl Map {
         }
         if now >= self.engine.next_collect {
             self.engine.next_collect = now + COLLECT_MS;
-            let (kept, count) = (self.engine.kept, self.engine.state.store.live_count());
-            if count > kept + (kept / 2).max(COLLECT_LEAST) {
-                self.collect();
-                self.engine.kept = self.engine.state.store.live_count();
-            }
+            self.tidy();
+        }
+    }
+
+    /// Frees what nobody knows any more, if that is worth it.
+    pub(crate) fn tidy(&mut self) {
+        let (kept, count) = (self.engine.kept, self.engine.state.store.live_count());
+        if count > kept + (kept / 2).max(COLLECT_LEAST) {
+            self.collect();
+            self.engine.kept = self.engine.state.store.live_count();
         }
     }
 
@@ -1500,12 +1627,17 @@ impl Map {
             return;
         }
         self.clock = now;
-        self.with_rules(|map| {
-            let Some(program) = map.program() else { return };
-            let text = program.new_text(map, text.to_owned());
-            let [a, b, c, d] = numbers.map(Value::Int);
-            map.rule(rule, &mut [a, b, c, d, text]);
-        });
+        self.with_rules(|map| map.rule_about(rule, numbers, text));
+        if rule == "host_setting_all" {
+            self.read_settings();
+        }
+    }
+
+    pub(crate) fn rule_about(&mut self, rule: &str, numbers: [i64; 4], text: &str) {
+        let Some(program) = self.program() else { return };
+        let text = program.new_text(self, text.to_owned());
+        let [a, b, c, d] = numbers.map(Value::Int);
+        self.rule(rule, &mut [a, b, c, d, text]);
     }
 
     /// Whether moving this unit concerns the rules: ground effects react to
@@ -1550,10 +1682,18 @@ impl Map {
 
     /// Things of the rules that come into a player's view or leave it.
     pub(crate) fn show_things(&mut self, id: u32, from: Option<Pos>, to: Pos) {
+        use crate::map::{SIGHT, distance, sees};
+        if !self.engine.special_npcs.is_empty() {
+            let appears = |npc: &u32| {
+                let pos = self.npcs.get(npc).map(|s| s.pos)?;
+                (sees(pos, to) && !from.is_some_and(|from| sees(pos, from))).then_some(*npc)
+            };
+            let new: Vec<u32> = self.engine.special_npcs.iter().filter_map(appears).collect();
+            new.into_iter().for_each(|npc| self.show_npc_more(id, npc));
+        }
         if self.engine.things.is_empty() {
             return;
         }
-        use crate::map::{SIGHT, distance, sees};
         let reach = SIGHT + from.map_or(0, |from| distance(from, to));
         let near = self.engine.grid.around(to, reach);
         let change = |id: u32| {

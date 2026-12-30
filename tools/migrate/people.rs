@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rusthena_map::pc::{MAX_STACK, MAX_ZENY, SLOTS};
+use rusthena_map::pc::{MAX_STACK, MAX_ZENY, MOST_SLOTS, SLOTS};
 use rusthena_map::{Quest, QuestState, Saved, Skill, Stack};
 use rusthena_protocol::Pos;
 use rusthena_protocol::server::Character;
@@ -31,7 +31,8 @@ pub struct Account {
     pub male: bool,
     pub blocked: bool,
     pub banned_until: u64,
-    pub game_master: bool,
+    pub group: u32,
+    pub email: String,
     pub birth_date: String,
     /// Unix time; zero for never.
     pub last_login: u64,
@@ -43,6 +44,8 @@ pub struct Hero {
     pub saved: Saved,
     /// When it may be deleted; zero if nobody asked for it.
     pub deletes: u32,
+    /// Unix time until which it may not play.
+    pub banned_until: u64,
     pub last_login: i64,
     friends: Vec<u32>,
     pub fields: Fields<String, Json>,
@@ -96,13 +99,6 @@ pub async fn accounts(source: &mut Source, now: u64, report: &mut Report) -> any
             continue;
         }
         let name = valid_name(name, &format!("account_{id}"), "accounts", report);
-        let group = row.number("group_id");
-        if (1..99).contains(&group) {
-            report.lost(
-                "accounts with rights between player and game master, now players",
-                format!("{name} (group {group})"),
-            );
-        }
         if row.number("vip_time") > now as i64 {
             report.lost("accounts whose VIP time is not over", &name);
         }
@@ -132,7 +128,8 @@ pub async fn accounts(source: &mut Source, now: u64, report: &mut Report) -> any
             male: row.text("sex") != "F",
             blocked: row.number("state") != 0 || (expires > 0 && expires <= now as i64),
             banned_until: row.number("unban_time").max(0) as u64,
-            game_master: group >= 99,
+            group: row.number("group_id").max(0) as u32,
+            email: row.text("email").chars().take(39).collect(),
             birth_date: if birth.len() == 6 { birth } else { "000000".into() },
             last_login: row.number("last_login").max(0) as u64,
             storage: Vec::new(),
@@ -166,7 +163,6 @@ pub async fn heroes(
     source: &mut Source,
     accounts: &mut [Account],
     known: &Known,
-    now: u64,
     report: &mut Report,
 ) -> anyhow::Result<Vec<Hero>> {
     let owners: HashMap<u32, usize> = accounts.iter().enumerate().map(|(at, a)| (a.id, at)).collect();
@@ -192,7 +188,7 @@ pub async fn heroes(
             report.lost("characters without a number", row.text("name"));
             continue;
         }
-        let mut hero = hero(&row, accounts[*owner].male, known, now, report);
+        let mut hero = hero(&row, accounts[*owner].male, known, report);
         match u8::try_from(row.number("char_num")).ok().filter(|slot| slots.insert((account, *slot))) {
             Some(slot) => hero.saved.character.slot = slot,
             None => without_slot.push(heroes.len()),
@@ -223,7 +219,7 @@ pub async fn heroes(
     Ok(heroes)
 }
 
-fn hero(row: &Row, male: bool, known: &Known, now: u64, report: &mut Report) -> Hero {
+fn hero(row: &Row, male: bool, known: &Known, report: &mut Report) -> Hero {
     let id = row.id("char_id");
     let name = valid_name(row.text("name"), &format!("Hero {id}"), "characters", report);
     let mut within = |column: &str, most: u32| {
@@ -271,9 +267,6 @@ fn hero(row: &Row, male: bool, known: &Known, now: u64, report: &mut Report) -> 
     if !known.data.jobs.exists(character.job) {
         report.lost("characters with an unknown job, now Novices", format!("{name} (job {})", character.job));
         character.job = 0;
-    }
-    if row.number("unban_time") > now as i64 {
-        report.lost("characters that were banned without their account", &name);
     }
     let mut map = |column: &str| {
         let map: String = row.text(column).trim_end_matches(".gat").to_owned();
@@ -330,7 +323,8 @@ fn hero(row: &Row, male: bool, known: &Known, now: u64, report: &mut Report) -> 
     // Other clothes, which are a job of their own.
     let body = row.id("body") as u16;
     fields.insert("body".into(), if known.data.jobs.exists(body) { body } else { character.job }.into());
-    fields.insert("inventory_slots".into(), row.number("inventory_slots").clamp(SLOTS as i64, 200).into());
+    fields
+        .insert("inventory_slots".into(), row.number("inventory_slots").clamp(SLOTS as i64, MOST_SLOTS as i64).into());
     match row.number("clan_id") {
         0 => {}
         clan @ 1..=4 => drop(fields.insert("clan_id".into(), clan.into())),
@@ -341,6 +335,7 @@ fn hero(row: &Row, male: bool, known: &Known, now: u64, report: &mut Report) -> 
     Hero {
         saved,
         deletes: row.id("delete_date"),
+        banned_until: u64::try_from(row.number("unban_time")).unwrap_or(0),
         last_login: row.number("last_login_time"),
         friends: Vec::new(),
         fields,
@@ -425,6 +420,8 @@ async fn items(
             let list = all.remove(&hero.id()).unwrap_or_default();
             let mut list = checked(list, known, table == "inventory", &name, report);
             taken += list.len();
+            let bought = hero.fields.get("inventory_slots").and_then(Json::as_u64);
+            let count = if table == "inventory" { bought.map_or(count, |places| places as usize) } else { count };
             if list.len() > count {
                 // What is worn stays.
                 list.sort_by_key(|item| item.as_ref().is_none_or(|item| item.worn == 0));

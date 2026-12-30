@@ -139,20 +139,32 @@ impl Hub {
                 && catch_unwind(AssertUnwindSafe(|| self.handle(message))).is_err()
             {
                 error!("a request about parties, guilds or letters crashed");
+                self.state.recover();
+            }
+            if stop {
+                self.guarded(|hub| _ = hub.rule("host_stop", &mut []));
             }
             let now = Instant::now();
             if stop || now >= next_save {
                 next_save = now + SAVE_EVERY;
-                self.save();
+                self.guarded(Self::save);
             }
             if now >= next_letters {
                 next_letters = now + OLD_LETTERS_EVERY;
-                self.rule("host_old_letters", &mut []);
+                self.guarded(|hub| _ = hub.rule("host_old_letters", &mut []));
             }
-            self.finish();
+            self.guarded(Self::finish);
             if stop {
                 return;
             }
+        }
+    }
+
+    /// A crash here must not end parties, guilds and letters for everyone.
+    fn guarded(&mut self, act: impl FnOnce(&mut Self)) {
+        if catch_unwind(AssertUnwindSafe(|| act(self))).is_err() {
+            error!("saving guilds and letters crashed");
+            self.state.recover();
         }
     }
 
@@ -218,7 +230,11 @@ impl Hub {
             self.people_by_name.remove(&name_key(&old.name));
         }
         self.people_by_name.insert(key, person.id);
-        self.people.insert(person.id, person);
+        let old = self.people.insert(person.id, person.clone());
+        if person.guild > 0 && old.is_some_and(|old| old.male != person.male) {
+            let args = [person.guild, person.account_id, person.id, person.male.into()];
+            self.rule("inter_guild_sex_changed", &mut args.map(|n| Value::Int(n.into())));
+        }
     }
 
     fn rule(&mut self, name: &str, args: &mut [Value]) -> Value {

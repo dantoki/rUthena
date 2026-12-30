@@ -136,7 +136,6 @@ async fn a_server_moves_to_rusthena() {
         "\"#wrong\" of Master Smith",
         "Second (clan 9)",
         "Same Place (3)",
-        "PLAYER (group 10)",
     ] {
         assert!(text.contains(told), "{told:?} is not in\n{text}");
     }
@@ -158,7 +157,7 @@ async fn a_server_moves_to_rusthena() {
     assert_eq!((c.id, c.job, c.base_level, c.base_exp, c.zeny), (150_000, 10, 99, 1_234_567_890_123, 2_147_483_647));
     assert_eq!((c.hp, c.party, c.guild, c.effect_state, c.stats), (8000, 7, 3, 0, [99, 1, 1, 1, 80, 1]));
     assert_eq!((smith.home_map.as_str(), smith.home), ("geffen", Pos::new(119, 59)));
-    assert!(smith.game_master);
+    assert_eq!(smith.group, 99);
     let knife = smith.inventory[0].as_ref().unwrap();
     assert_eq!((knife.item, knife.worn, knife.refine, knife.cards), (1201, 2, 7, [4001, 0, 0, 4002]));
     assert_eq!((knife.options[0], knife.bound, knife.grade, knife.unique), ((1, -50, 3), 4, 2, 644_245_094_400_017));

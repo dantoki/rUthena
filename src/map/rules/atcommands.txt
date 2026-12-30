@@ -1,0 +1,358 @@
+@where
+@where Player3
+@who
+@who Player
+@who2
+@who3
+@whomap
+@whomap gef_fild10
+@whomap2
+@whomap3
+@whogm
+@save
+@speed 100
+@option
+@option 0 0 0
+@hide
+@hide
+@resetcooltime
+@jobchange 7
+@jobchange Wizard
+@baselevelup 40
+@joblevelup 30
+@heal
+@healap 10
+@alive
+@kill Player2
+@raise
+@kami hello
+@kamib hello
+@kamic 0xff0000 hello
+@lkami hello
+@item 501 10
+@item Red_Potion 3
+@item2 1201 1 1 5 0 0 0 0 0
+@itembound 501 1 1
+@itembound2 1201 1 1 5 0 0 0 0 0 1
+@itemlist
+@storagelist
+@cartlist
+@storage
+@guildstorage
+@clearstorage
+@cleargstorage
+@clearcart
+@itemreset
+@help
+@help who
+@pvpon
+@pvpoff
+@gvgon
+@gvgoff
+@model 1 1 1
+@dye 1
+@hair_style 2
+@hair_color 3
+@go 0
+@go izlude
+@mapmove prontera 156 191
+@monster Poring 2
+@monster 1002 1
+@monstersmall Poring
+@monsterbig Poring
+@killmonster
+@killmonster gef_fild10
+@killmonster2
+@refine 2 1
+@grade 2 1
+@produce 1101 0 0
+@memo
+@memo 1
+@gat
+@displaystatus 1 1
+@statuspoint 10
+@traitpoint 10
+@skillpoint 10
+@zeny 1000
+@zeny -10
+@str 5
+@agi 5
+@vit 5
+@int 5
+@dex 5
+@luk 5
+@pow 1
+@sta 1
+@wis 1
+@spl 1
+@con 1
+@crt 1
+@stat_all 1
+@trait_all 1
+@party Heroes
+@guild Heroes
+@guildlevelup 1
+@partyoption yes yes
+@partysharelvl
+@guildspy Heroes
+@partyspy Heroes
+@clanspy 1
+@guildrecall Heroes
+@partyrecall Heroes
+@makeegg 1002
+@makeegg Poring
+@hatch
+@petfriendly 500
+@pethungry 50
+@petrename
+@pettalk hello
+@recall Player2
+@recall Player3
+@jumpto Player2
+@jumpto Player3
+@mapmove prontera 156 191
+@jump 150 180
+@night
+@day
+@doommap
+@raisemap
+@doom
+@raise
+@allskill
+@questskill 144
+@lostskill 144
+@spiritball 5
+@soulball 5
+@agitstart
+@agitend
+@agitstart2
+@agitend2
+@agitstart3
+@agitend3
+@idsearch potion
+@broadcast hello
+@localbroadcast hello
+@recallall
+@mapinfo
+@mapinfo 1
+@mapinfo 2
+@mapinfo 3
+@mapinfo 0 gef_fild10
+@char_block Nobody
+@char_ban +1d Nobody
+@ban +1h Nobody
+@char_unblock Nobody
+@char_unban Nobody
+@unban Nobody
+@mount_peco
+@repairall
+@nuke Player2
+@raise
+@hidenpc Keeper
+@shownpc Keeper
+@loadnpc npc/nowhere.txt
+@reloadnpcfile npc/nowhere.txt
+@unloadnpcfile npc/nowhere.txt
+@servertime
+@jail Player2
+@unjail Player2
+@jailfor 1h Player2
+@jailtime
+@unjail Player2
+@disguise 1002
+@disguise Poring
+@undisguise
+@email a@a.com b@b.com
+@effect 10
+@misceffect 3
+@follow Player2
+@follow Player2
+@addwarp prontera 156 191 mywarp
+@skillon
+@skilloff
+@skillon
+@killer
+@killable
+@npcmove 151 151 Keeper
+@item 501 5
+@dropall
+@item 501 5
+@stockall
+@storeall
+@skillid cold
+@useskill 28 10 Player2
+@displayskill 28 10
+@displayskillcast 28 10 0
+@displayskillunit 25 10 1
+@snow
+@sakura
+@clouds
+@clouds2
+@fog
+@fireworks
+@leaves
+@clearweather
+@summon Poring 1
+@adjgroup 99
+@trade Player2
+@send len 0x0085
+@setbattleflag warp_point_debug 0
+@mute 5 Player2
+@unmute Player2
+@uptime
+@refresh
+@refreshall
+@identify
+@identifyall
+@gmotd
+@mobsearch Poring
+@cleanmap
+@cleanarea
+@npctalk Keeper, hello
+@users
+@reset
+@skilltree 28 Player2
+@marry Player2
+@divorce Player2
+@sound beep.wav
+@disguiseall 1002
+@undisguiseall
+@disguiseguild 1002, Heroes
+@undisguiseguild Heroes
+@changelook 1 2
+@autoloot 50
+@autolootitem +501
+@autolootitem
+@autoloottype
+@autoloottype +potion
+@mobinfo Poring
+@exp
+@version
+@mutearea 1
+@rates
+@iteminfo 501
+@whodrops 909
+@whereis Poring
+@mapflag
+@mapflag nowarp 1
+@mapflag nowarp 0
+@me waves
+@monsterignore
+@monsterignore
+@fakename Somebody
+@fakename
+@size 1
+@size 0
+@sizeall 1
+@sizeall 0
+@sizeguild 1 Heroes
+@showexp
+@showzeny
+@showdelay
+@changegm Player2
+@changeleader Player2
+@invite Player2
+@duel
+@leave
+@accept
+@reject
+@clone Player2
+@slaveclone Player2
+@evilclone Player2
+@tonpc Keeper
+@commands
+@charcommands
+@noask
+@request help me
+@makehomun 6001
+@homlevel 5
+@homevolution
+@hommutate
+@homfriendly 900
+@homhungry 50
+@homtalk hello
+@hominfo
+@homstats
+@homshuffle
+@showmobs 1002
+@feelreset
+@hatereset
+@auction
+@mail
+@ksprotection
+@allowks
+@cash 10
+@points 10
+@resetskill
+@resetstat
+@stats
+@delitem 501 1
+@font 1
+@accinfo Player2
+@set myvar 5
+@set myvar
+@addperm all_skill
+@addperm
+@rmvperm all_skill
+@cart 1
+@mount2
+@join #global
+@channel
+@channel create #mine
+@fontcolor
+@langtype
+@langtype eng
+@vip 10 Player2
+@showrate
+@fullstrip Player2
+@costume
+@costume Wedding
+@cloneequip Player2
+@clonestat Player2
+@bodystyle 0
+@adopt Player2
+@limitedsale
+@changedress
+@camerainfo
+@resurrect
+@setquest 7122
+@checkquest 7122
+@completequest 7122
+@erasequest 7122
+@refineui
+@stylist
+@addfame 10
+@enchantgradeui
+@roulette
+@setcard 2 0 4001
+@macrochecker
+@changesex
+@changecharsex
+@load
+@kick Player2
+@kickall
+@autotrade
+@unloadnpc Keeper
+@plugins
+@nosuchcommand
+@reload
+@reloadscript
+@reloaditemdb
+@reloadcashdb
+@reloadmobdb
+@reloadskilldb
+@reloadatcommand
+@reloadbattleconf
+@reloadstatusdb
+@reloadpcdb
+@reloadmotd
+@reloadquestdb
+@reloadmsgconf
+@reloadinstancedb
+@reloadachievementdb
+@reloadattendancedb
+@reloadbarterdb
+@reloadlogconf
+#item Player2 501 5
+@mapexit
+@breakguild

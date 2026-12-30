@@ -16,13 +16,46 @@ pub struct Npcs {
     pub functions: HashMap<Symbol, Arc<Program>>,
     /// Everything else, in reading order.
     pub entries: Vec<Entry>,
+    /// The files, each with the number of entries up to its end.
+    pub files: Vec<(usize, Arc<str>)>,
     pub errors: usize,
     /// What the errors are.
     pub problems: Vec<String>,
 }
 
 impl Npcs {
-    pub(crate) fn load(source: &Source, names: &Names) -> anyhow::Result<Self> {
+    /// The file an entry comes from.
+    pub fn file_of(&self, entry: usize) -> Option<&Arc<str>> {
+        self.files.get(self.files.partition_point(|(end, _)| *end <= entry)).map(|(_, file)| file)
+    }
+
+    /// Reads one more file, named from the folder of the server.
+    pub fn read_one(source: &Source, file: &str, names: &Names) -> anyhow::Result<Self> {
+        let theirs = source.extras.iter().map(|e| e.folder.join(file)).find(|p| p.is_file());
+        let text = match theirs {
+            Some(path) => read_text(&path).with_context(|| format!("reading {}", path.display()))?,
+            None => source.read(file)?,
+        };
+        let (entries, errors) = parse(file, &text, names);
+        let mut npcs = Self { errors: errors.len(), ..Self::default() };
+        npcs.problems.extend(errors.iter().map(|e| format!("{file} {e}")));
+        npcs.add(entries, file);
+        Ok(npcs)
+    }
+
+    fn add(&mut self, entries: Vec<Entry>, file: &str) {
+        for entry in entries {
+            match entry {
+                Entry::Function { name, program } => {
+                    self.functions.insert(Symbol::new(&name), program);
+                }
+                other => self.entries.push(other),
+            }
+        }
+        self.files.push((self.entries.len(), file.into()));
+    }
+
+    pub fn load(source: &Source, names: &Names) -> anyhow::Result<Self> {
         let mut files = Vec::new();
         list(source, &format!("npc/{}/scripts_main.conf", source.ruleset.folder()), &mut files, 0)?;
         let mut files: Vec<_> = files.into_iter().map(|f| (source.path(&f), f)).collect();
@@ -63,14 +96,7 @@ impl Npcs {
             npcs.errors += errors.len();
             errors.iter().for_each(|e| warn!("{} {e}", files[index].1));
             npcs.problems.extend(errors.iter().map(|e| format!("{} {e}", files[index].1)));
-            for entry in entries {
-                match entry {
-                    Entry::Function { name, program } => {
-                        npcs.functions.insert(Symbol::new(&name), program);
-                    }
-                    other => npcs.entries.push(other),
-                }
-            }
+            npcs.add(entries, &files[index].1);
         }
         npcs.entries.extend(barters(source, names)?);
         Ok(npcs)

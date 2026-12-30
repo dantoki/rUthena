@@ -1,5 +1,6 @@
 //! Rusthena: login, character and map servers in one program.
 
+mod accounts;
 mod clif;
 
 pub use rusthena_common::{Ports, config, db, password};
@@ -7,19 +8,21 @@ pub use rusthena_import as import;
 pub use rusthena_migrate as migrate;
 
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, anyhow, ensure};
 use rusthena_data::{Extra, GameData, Source};
-use rusthena_map::{Changes, LeaveReason, Loader, Rates, Saved, Stored, World, WorldEvent, cells};
+use rusthena_map::{Changes, LeaveReason, Loader, Origin, Rates, Saved, Stored, World, WorldEvent, WorldHandle, cells};
 use rusthena_plugins::PluginSet;
 use rusthena_protocol::frame::LengthTable;
 use rusthena_protocol::server;
 use rusthena_script::Vars;
 use tokio::net::TcpListener;
+use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinError, JoinHandle};
 use tracing::{debug, error, info, warn};
 
 use config::Config;
@@ -33,7 +36,16 @@ pub struct Server {
     db: Arc<Db>,
     world: World,
     listeners: Vec<JoinHandle<()>>,
-    saver: JoinHandle<()>,
+    saver: JoinHandle<Result<(), JoinError>>,
+    ending: Arc<Notify>,
+    last_wait: Ending,
+    /// Until everything is saved.
+    _claim: db::Claim,
+}
+
+fn rates_of(config: &Config) -> Rates {
+    let r = config.rates;
+    Rates { base_exp: r.base_exp, job_exp: r.job_exp, drop: r.drop, death_penalty: r.death_penalty }
 }
 
 #[derive(Clone, Copy)]
@@ -45,17 +57,27 @@ enum Service {
 
 impl Server {
     pub async fn start(config: Config, db: Db) -> anyhow::Result<Self> {
+        let claim = db.claim().await?;
         let (mode, folder) = (config.mode, config.data.clone());
         import::finish(&folder)?;
         let (plugin_folder, grants) = (config.plugin_folder.clone(), config.plugins.clone());
-        let found = rusthena_plugins::discover(&plugin_folder, &grants)?;
-        let extras = found.into_iter().map(|p| Extra { folder: p.folder, commands: p.manifest.script_commands });
-        let extras = extras.collect();
+        let (folders, given) = (plugin_folder.clone(), grants.clone());
+        let source = move || {
+            let found = rusthena_plugins::discover(&folders, &given)?;
+            let extras = found.into_iter().map(|p| Extra { folder: p.folder, commands: p.manifest.script_commands });
+            anyhow::Ok(Source::new(mode.into(), &folder).with_extras(extras.collect()))
+        };
         let loader: Loader = Box::new(move || PluginSet::load(rusthena_plugins::discover(&plugin_folder, &grants)?));
-        let r = config.rates;
-        let rates = Rates { base_exp: r.base_exp, job_exp: r.job_exp, drop: r.drop, death_penalty: r.death_penalty };
+        let rates = rates_of(&config);
+        let first = source()?;
+        // A reload takes the rates from the config as it is then.
+        let file = config.file.clone();
+        let origin: Origin = Box::new(move || {
+            let now = file.as_deref().map(Config::load).transpose()?;
+            Ok((source()?, now.as_ref().map_or(rates, rates_of)))
+        });
         let load = move || {
-            let source = Source::new(mode.into(), &folder).with_extras(extras);
+            let source = first;
             // The rules take the longest, so the rest is read meanwhile.
             std::thread::scope(|threads| {
                 let rules = threads.spawn(|| rusthena_map::rules::load(&source, &source.names()?, rates));
@@ -79,11 +101,24 @@ impl Server {
         let vars = db.server_vars().await?;
         let stored = Stored { vars: vars.clone(), records: db.records().await?, people: db.everyone().await? };
         let traders = rusthena_map::autotraders(&stored.records);
-        let start = move || World::start(maps, data, Some(rules), rates, stored, workers, loader, events_tx);
+        let start = move || World::start(maps, data, Some(rules), rates, stored, workers, (loader, origin), events_tx);
         // Compiles plugins, which takes a moment.
         let world = tokio::task::spawn_blocking(start).await??;
+        let ending = Arc::new(Notify::new());
+        let desk = accounts::Desk::new(world.handle(), ending.clone());
         let (db, sessions) = (Arc::new(db), Arc::new(Sessions::default()));
-        let saver = tokio::spawn(save_players(db.clone(), sessions.clone(), events, vars));
+        let last_wait = Ending::default();
+        let saver = tokio::spawn(save_players(db.clone(), sessions.clone(), events, vars, desk, last_wait.clone()));
+        let stop = ending.clone();
+        let saver = tokio::spawn(async move {
+            let result = saver.await;
+            if result.is_err() {
+                // Without it nothing is saved any more, so nobody should play on.
+                error!("saving crashed, so the server ends");
+                stop.notify_one();
+            }
+            result
+        });
 
         let bind = async |port| {
             let address = (config.listen, port);
@@ -121,11 +156,16 @@ impl Server {
         let web = tokio::spawn(accept_web(web, limits, rusthena_web::Web::new(shared.clone())));
         let listeners = listeners.into_iter().chain([web]).collect();
         info!("ready on ports {}, {}, {} and {}", ports.login, ports.character, ports.map, ports.web);
-        Ok(Self { ports, db, world, listeners, saver })
+        Ok(Self { ports, db, world, listeners, saver, ending, last_wait, _claim: claim })
     }
 
     pub fn db(&self) -> Arc<Db> {
         self.db.clone()
+    }
+
+    /// Waits until a game master ends the server.
+    pub async fn ended(&self) {
+        self.ending.notified().await;
     }
 
     /// Takes everyone out of the world and waits until they are saved.
@@ -136,7 +176,8 @@ impl Server {
         }
         let world = self.world;
         tokio::task::spawn_blocking(move || world.stop()).await?;
-        tokio::time::timeout(Duration::from_secs(660), self.saver).await.context("saving took too long")??;
+        let _ = self.last_wait.set(Instant::now());
+        tokio::time::timeout(Duration::from_secs(700), self.saver).await.context("saving took too long")???;
         Ok(())
     }
 }
@@ -204,29 +245,96 @@ async fn accept(
     }
 }
 
-/// Writes all of it or nothing. A database that is away for a while does not
-/// lose anything: later changes wait, and nobody can log in with old data.
-async fn save(db: &Db, changes: &Changes, known: &mut HashMap<u32, Saved>) -> bool {
-    let mut attempt = 0u64;
-    while let Err(e) = db.save(changes, known).await {
-        attempt += 1;
-        let ids: Vec<u32> = changes.players.iter().map(|p| p.character.id).collect();
-        error!("saving characters {ids:?} and {} records failed (try {attempt}): {e:#}", changes.records.len());
-        // Unknown now what was written, so the next try writes all.
-        ids.iter().for_each(|id| drop(known.remove(id)));
-        // A database that answers with a refusal will hardly change its mind.
-        let refused = e.downcast_ref::<sqlx::Error>().is_some_and(|e| e.as_database_error().is_some());
-        if attempt == if refused { 3 } else { TRIES } {
-            error!("giving up on this change");
-            return false;
-        }
-        tokio::time::sleep(Duration::from_secs(attempt.min(10))).await;
-    }
-    true
+/// When the server began to end, if it did.
+type Ending = Arc<OnceLock<Instant>>;
+
+/// How long to wait for a database that is away while the server ends.
+const LAST_WAIT: Duration = Duration::from_secs(600);
+/// A database that answers with a refusal will hardly change its mind.
+const REFUSALS: u32 = 3;
+
+/// Whether the database does not want this data, now or ever. All else, like
+/// a full disk, a lock or too many connections, can pass.
+fn is_refusal(e: &anyhow::Error) -> bool {
+    let answer = e.downcast_ref::<sqlx::Error>().and_then(|e| e.as_database_error());
+    let state = answer.and_then(|e| e.code());
+    state.is_some_and(|state| ["21", "22", "23", "42"].iter().any(|class| state.starts_with(class)))
 }
 
-/// About ten minutes.
-const TRIES: u64 = 65;
+/// Tries until it works. A database that is away for a while does not lose
+/// anything: later changes wait, and nobody can log in with old data.
+struct Tries<'a> {
+    what: &'a str,
+    ending: &'a Ending,
+    attempt: u64,
+    refusals: u32,
+}
+
+impl<'a> Tries<'a> {
+    fn new(what: &'a str, ending: &'a Ending) -> Self {
+        Self { what, ending, attempt: 0, refusals: 0 }
+    }
+
+    fn late(&self) -> bool {
+        self.ending.get().is_some_and(|since| since.elapsed() > LAST_WAIT)
+    }
+
+    /// Whether it worked. A connection can hang for long when the network is gone.
+    async fn once(&mut self, act: impl Future<Output = anyhow::Result<()>>) -> bool {
+        self.attempt += 1;
+        let patience = Duration::from_secs(if self.late() { 5 } else { 60 });
+        let result = tokio::time::timeout(patience, act).await;
+        let Err(e) = result.unwrap_or_else(|_| Err(anyhow!("the database does not answer"))) else { return true };
+        error!("saving {} failed (try {}): {e:#}", self.what, self.attempt);
+        self.refusals += u32::from(is_refusal(&e));
+        false
+    }
+
+    /// Waits for the next try. False if there is none.
+    async fn go_on(&self) -> bool {
+        if self.refusals >= REFUSALS || self.late() {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_secs(self.attempt.min(10))).await;
+        true
+    }
+}
+
+/// Keeps what the database does not take, for someone to look at.
+fn put_aside(changes: &Changes) {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let file = format!("unsaved/{}-{}.txt", now(), COUNT.fetch_add(1, Ordering::Relaxed));
+    let text = format!("{changes:#?}\n");
+    match std::fs::create_dir_all("unsaved").and_then(|()| std::fs::write(&file, &text)) {
+        Ok(()) => error!("giving up on this change; what was not saved is in {file}"),
+        Err(e) => error!("giving up on this change, and {file} cannot be written ({e}): {text}"),
+    }
+}
+
+/// Writes all of it or nothing.
+async fn save(
+    db: &Db,
+    changes: &Changes,
+    known: &mut HashMap<u32, Saved>,
+    ending: &Ending,
+    world: &WorldHandle,
+) -> bool {
+    let ids: Vec<u32> = changes.players.iter().map(|p| p.character.id).collect();
+    let what = format!("characters {ids:?} and {} records", changes.records.len());
+    let mut tries = Tries::new(&what, ending);
+    while !tries.once(db.save(changes, known)).await {
+        // Unknown now what was written, so the next try writes all.
+        ids.iter().for_each(|id| drop(known.remove(id)));
+        world.set_saver_behind(true);
+        if !tries.go_on().await {
+            world.set_saver_behind(false);
+            put_aside(changes);
+            return false;
+        }
+    }
+    world.set_saver_behind(false);
+    true
+}
 
 /// Writes players to the database. An account stays locked until its character
 /// is saved, so a quick relog can never load old data.
@@ -235,6 +343,8 @@ async fn save_players(
     sessions: Arc<Sessions>,
     mut events: UnboundedReceiver<WorldEvent>,
     mut server_vars: Vars,
+    desk: accounts::Desk,
+    ending: Ending,
 ) {
     // What the database holds for players who are online, to write only changes.
     let mut known: HashMap<u32, Saved> = HashMap::new();
@@ -250,7 +360,7 @@ async fn save_players(
         match event {
             None | Some(WorldEvent::Stopped) => return,
             Some(WorldEvent::Save(changes)) => {
-                if save(&db, &changes, &mut known).await {
+                if save(&db, &changes, &mut known, &ending, &desk.world).await {
                     known.extend(changes.players.into_iter().map(|p| (p.character.id, p)));
                 }
             }
@@ -261,15 +371,49 @@ async fn save_players(
                 }
                 sessions.kick(account);
             }
-            Some(WorldEvent::ServerVars(vars)) => match db.save_server_vars(&vars, &server_vars).await {
-                Ok(()) => server_vars = vars,
-                Err(e) => error!("saving the server's variables failed: {e:#}"),
-            },
+            Some(WorldEvent::Account(order)) => desk.handle(&db, &sessions, &order).await,
+            Some(WorldEvent::Query { map, ticket, text }) => {
+                let (db, world) = (db.clone(), desk.world.clone());
+                // Saving players does not wait for it.
+                tokio::spawn(async move {
+                    let rows = match db.query(text.clone()).await {
+                        Ok(rows) => Some(rows),
+                        Err(e) => {
+                            warn!("a script asks the database for {text:?}: {e:#}");
+                            None
+                        }
+                    };
+                    world.answer(map, ticket, rows);
+                });
+            }
+            Some(WorldEvent::Shutdown) => desk.ending.notify_one(),
+            Some(WorldEvent::ServerVars(vars)) => {
+                let mut tries = Tries::new("the server's variables", &ending);
+                let done = loop {
+                    if tries.once(db.save_server_vars(&vars, &server_vars)).await {
+                        break true;
+                    }
+                    if !tries.go_on().await {
+                        break false;
+                    }
+                };
+                if done {
+                    server_vars = vars;
+                }
+            }
             Some(WorldEvent::Left(left)) => {
                 let changes = Changes { players: vec![left.saved], ..Changes::default() };
-                save(&db, &changes, &mut known).await;
+                let done = save(&db, &changes, &mut known, &ending, &desk.world).await;
                 let character = &changes.players[0].character;
                 known.remove(&character.id);
+                if !done {
+                    // With old data, things given away meanwhile would be there twice.
+                    let name = String::from_utf8_lossy(&character.name);
+                    error!("account {} of {name} cannot log in until the server restarts", character.account_id);
+                    left.link.outbox.disconnect();
+                    continue;
+                }
+                desk.left(&db, character.account_id).await;
                 let to_characters = left.reason == LeaveReason::CharacterSelect;
                 sessions.leave_world(character.account_id, to_characters);
                 match left.reason {
@@ -280,5 +424,28 @@ async fn save_players(
                 info!("{} left the world", String::from_utf8_lossy(&character.name));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn only_a_refusal_ends_the_tries() {
+        let ending = Ending::default();
+        let mut tries = Tries::new("a test", &ending);
+        for _ in 0..200 {
+            assert!(!tries.once(async { Err(anyhow!("away")) }).await);
+            assert!(tries.go_on().await);
+        }
+        // Also one that comes late.
+        for left in [true, true, false] {
+            tries.refusals += 1;
+            assert_eq!(tries.go_on().await, left);
+        }
+        let mut tries = Tries::new("a test", &ending);
+        assert!(!tries.once(std::future::pending()).await);
+        assert!(tries.once(async { Ok(()) }).await);
     }
 }

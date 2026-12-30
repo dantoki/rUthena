@@ -135,6 +135,8 @@ pub struct Param {
     pub out: bool,
     pub pointer: bool,
     pub reference: bool,
+    /// The struct it is about, to tell functions of one name apart.
+    pub class: Option<Sym>,
     /// The rest of the arguments, `va_list`.
     pub rest: bool,
     pub default: Option<Expr>,

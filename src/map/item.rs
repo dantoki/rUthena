@@ -130,7 +130,7 @@ impl Map {
         let pos = player.pos();
         self.show(pos, 0, &play::item_used(slot, item.id, id, left, true));
         if let (Some(program), Some(npc)) =
-            (item.script.program(&item.aegis, &game.data.names), game.npcs.get(crate::npc::FIRST_ID))
+            (item.script.program(&item.aegis, &game.data.names), Some(game.npcs.system()))
         {
             self.run_script(Some(id), Running::new(program, 0, npc.clone()), now);
         }

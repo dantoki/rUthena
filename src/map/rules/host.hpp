@@ -1,5 +1,6 @@
 // What the rules use from parts of rAthena that are not read.
 const char* db_path = "db";
+const char* conf_path = "conf";
 int32 db_use_sqldbs = 0;
 int32 night_flag;
 bool agit_flag;
@@ -153,7 +154,7 @@ bool DBMap::remove(DBMap* db, int64 key, void** out) {
 }
 struct DBIterator {
 	std::vector<void*> list;
-	size_t at;
+	int32 at;
 };
 enum { SQL_NO_DATA = 100 };
 DBMap* idb_alloc(int32 options) { return new DBMap(); }
@@ -190,17 +191,20 @@ DBIterator* db_iterator(DBMap* db) {
 	DBIterator* it = new DBIterator();
 	for (const auto& entry : db->data)
 		it->list.push_back(entry.second);
-	it->at = 0;
+	for (const auto& entry : db->texts)
+		it->list.push_back(entry.second);
+	// The first `next` gives the first entry, as with rAthena's own.
+	it->at = -1;
 	return it;
 }
-bool dbi_exists(DBIterator* it) { return it->at < it->list.size(); }
+bool dbi_exists(DBIterator* it) { return it->at >= 0 && it->at < (int32)it->list.size(); }
 void* dbi_first(DBIterator* it) {
 	it->at = 0;
 	return it->list.empty() ? nullptr : it->list[0];
 }
 void* dbi_next(DBIterator* it) {
 	it->at++;
-	return it->at < it->list.size() ? it->list[it->at] : nullptr;
+	return it->at < (int32)it->list.size() ? it->list[it->at] : nullptr;
 }
 void dbi_destroy(DBIterator* it) { }
 
@@ -297,9 +301,20 @@ void host_clan_removed(map_session_data* sd) {
 	status_change_end(sd, SC_CROSSBOWCLAN);
 }
 void host_channels();
+// The original asks whether these are there, no more.
+void host_make_real(struct map_data* data) {
+	if (data->cell == nullptr)
+		data->cell = new mapcell();
+	if (data->block == nullptr)
+		data->block = new block_list();
+}
 void host_start(struct map_data* data) {
+	iwall_db = strdb_alloc(DB_OPT_RELEASE_DATA, 2 * NAME_LENGTH + 2 + 1);
+	host_make_real(data);
 	host_map = data->m;
 	data->initMapFlags();
+	// The clock starts at 0, which is not when the last check was.
+	data->last_macrocheck = -INT_MAX;
 	// Percent of the usual experience.
 	data->setMapFlag(MF_BEXP, 100);
 	data->setMapFlag(MF_JEXP, 100);
@@ -325,7 +340,10 @@ void host_start(struct map_data* data) {
 		hom_viewdb[i].look[LOOK_BASE] = HM_CLASS_BASE + i;
 	char_fd = HOST_HUB;
 }
-void host_other_map(struct map_data* data) { data->initMapFlags(); }
+void host_other_map(struct map_data* data) {
+	data->initMapFlags();
+	host_make_real(data);
+}
 // The hub stands behind this connection.
 #define HOST_HUB 0x7fffffff
 int32 CheckForCharServer(void) { return 0; }
@@ -465,6 +483,65 @@ int32 intif_wis_message(map_session_data* sd, char* nick, char* mes, size_t mes_
 	WFIFOSET(char_fd, WFIFOW(char_fd, 2));
 	return 1;
 }
+// Whoever leaves a guild has to leave its items too. The original puts them
+// into the storage of the guild, which may be open on another map or may not
+// have been read yet, so the hub does it.
+enum { BOUND_GONE = 0, BOUND_HERE = 1, BOUND_MISSED = 2 };
+void host_take_bound(map_session_data* sd, uint32 char_id, int32 guild_id, int32 without) {
+	int32 list[MAX_INVENTORY];
+	int32 count = sd != nullptr ? pc_bound_chk(sd, BOUND_GUILD, list) : 0;
+	if (sd != nullptr && count == 0)
+		return;
+	if (sd != nullptr && sd->state.storage_flag == 2)
+		storage_guild_storageclose(sd);
+	WFIFOHEAD(char_fd, 16 + sizeof(struct item) * MAX_INVENTORY);
+	WFIFOW(char_fd, 0) = 0x3f09;
+	WFIFOW(char_fd, 2) = 16 + sizeof(struct item) * count;
+	WFIFOL(char_fd, 4) = guild_id;
+	WFIFOL(char_fd, 8) = char_id;
+	WFIFOL(char_fd, 12) = sd != nullptr ? BOUND_HERE : without;
+	for (int32 i = 0; i < count; i++) {
+		struct item item;
+		memcpy(&item, &sd->inventory.u.items_inventory[list[i]], sizeof(struct item));
+		item.equip = 0;
+		memcpy(WFIFOP(char_fd, 16 + sizeof(struct item) * i), &item, sizeof(struct item));
+	}
+	WFIFOSET(char_fd, WFIFOW(char_fd, 2));
+	for (int32 i = 0; i < count; i++)
+		pc_delitem(sd, list[i], sd->inventory.u.items_inventory[list[i]].amount, 0, 4, LOG_TYPE_GSTORAGE);
+	if (sd != nullptr)
+		host_save_player(sd);
+}
+void guild_retrieveitembound(uint32 char_id, uint32 account_id, int32 guild_id) {
+	host_take_bound(map_charid2sd(char_id), char_id, guild_id, BOUND_GONE);
+}
+// What was in a letter. What the player cannot take, or all of it if they are
+// not here any more, goes back into the letter.
+int32 intif_parse_Mail_getattach(int32 fd) {
+	int32 mail_id = RFIFOL(fd, 8), zeny = RFIFOL(fd, 12), i;
+	struct item item[MAIL_MAX_ITEM];
+	memcpy(item, RFIFOP(fd, 16), sizeof(struct item) * MAIL_MAX_ITEM);
+	map_session_data* sd = map_charid2sd(RFIFOL(fd, 4));
+	if (sd != nullptr) {
+		ARR_FIND(0, MAIL_MAX_INBOX, i, sd->mail.inbox.msg[i].id == mail_id);
+		if (i < MAIL_MAX_INBOX) {
+			mail_getattachment(sd, &sd->mail.inbox.msg[i], zeny, item);
+			zeny = 0;
+		}
+	}
+	int32 left = 0;
+	WFIFOHEAD(char_fd, 12 + sizeof(struct item) * MAIL_MAX_ITEM);
+	for (int32 k = 0; k < MAIL_MAX_ITEM; k++) {
+		if (item[k].nameid > 0 && item[k].amount > 0)
+			memcpy(WFIFOP(char_fd, 12 + sizeof(struct item) * left++), &item[k], sizeof(struct item));
+	}
+	WFIFOW(char_fd, 0) = 0x3f08;
+	WFIFOW(char_fd, 2) = 12 + sizeof(struct item) * left;
+	WFIFOL(char_fd, 4) = mail_id;
+	WFIFOL(char_fd, 8) = zeny;
+	WFIFOSET(char_fd, WFIFOW(char_fd, 2));
+	return 1;
+}
 // An answer or news from the hub, which is in packet_in.
 void host_hub() {
 	map_session_data* sd;
@@ -482,6 +559,7 @@ void host_hub() {
 			if (sd != nullptr && sd->status.char_id == RFIFOL(char_fd, 6))
 				host_clan_removed(sd);
 			break;
+		case 0x3f0a: host_take_bound(map_charid2sd(RFIFOL(char_fd, 2)), RFIFOL(char_fd, 2), RFIFOL(char_fd, 6), BOUND_MISSED); break;
 		case 0x3f10: host_told(); break;
 		case 0x3f11: host_untold(); break;
 		case 0x3818:
@@ -725,7 +803,6 @@ void map_delnickdb(int32 charid, const char* name) { }
 void map_addnickdb(int32 charid, const char* nick) { }
 // There are texts in one language.
 int32 msg_checklangtype(int32 lang, bool display) { return lang == 0 ? 1 : -1; }
-int32 pc_get_group_level(map_session_data* sd) { return sd->group_id; }
 int32 chrif_auth_finished(const map_session_data* sd) { return 1; }
 int32 chrif_skillcooldown_request(uint32 account_id, uint32 char_id) { return 0; }
 int32 chrif_bsdata_request(uint32 char_id) { return 0; }
@@ -749,13 +826,6 @@ int32 intif_Mail_requestinbox(uint32 char_id, unsigned char flag, enum mail_inbo
 	WFIFOSET(char_fd, 8);
 	return 1;
 }
-// What the groups "Player" and "Admin" may do.
-const int32 host_rights[] = { PC_PERM_TRADE, PC_PERM_PARTY, PC_PERM_ATTENDANCE };
-const int32 host_gm_rights[] = {
-	PC_PERM_USE_CHECK, PC_PERM_USE_CHANGEMAPTYPE, PC_PERM_CHANNEL_ADMIN, PC_PERM_TRADE_BOUNDED, PC_PERM_BYPASS_STAT_ONCLONE,
-	PC_PERM_BYPASS_MAX_STAT, PC_PERM_MACRO_REGISTER, PC_PERM_TRADE_UNCONDITIONAL, PC_PERM_WARP_ANYWHERE,
-	PC_PERM_VIEW_HPMETER, PC_PERM_MACRO_DETECT,
-};
 // The parts of pc_authok that do not talk to others.
 void host_player(map_session_data* sd, int32 id, int32 char_id, int32 sex) {
 	t_tick tick = gettick();
@@ -793,16 +863,12 @@ void host_player(map_session_data* sd, int32 id, int32 char_id, int32 sex) {
 		sd->equip_switch_index[i] = -1;
 	}
 	sd->sc.option = sd->status.option;
-	for (int32 right : host_rights)
-		sd->permissions.set(right);
-	if (sd->group_id > 0) {
-		for (int32 right : host_gm_rights)
-			sd->permissions.set(right);
-	}
+	pc_group_pc_load(sd);
 	unit_dataset(sd);
 	sd->guild_x = -1;
 	sd->guild_y = -1;
 	sd->last_addeditem_index = -1;
+	sd->npc_item_flag = battle_config.item_enabled_npc;
 	sd->regs.vars = i64db_alloc(0);
 	sd->vars_ok = true;
 	sd->vars_received = 0x7;
@@ -994,6 +1060,45 @@ void host_free_follower(block_list* bl) {
 	if (bl->prev != nullptr)
 		unit_remove_map_(bl, CLR_OUTSIGHT, "", 0, "");
 	unit_free(bl, CLR_OUTSIGHT);
+}
+// The part of `pc_setpos` that comes before the way to the other map: whether
+// the player may go, and what ends on the way.
+int32 host_may_leave(map_session_data* sd, int32 mapindex) {
+	if (sd->state.autotrade && (sd->vender_id || sd->buyer_id))
+		return SETPOS_AUTOTRADE;
+	if (battle_config.revive_onwarp && pc_isdead(sd)) {
+		pc_setstand(sd, true);
+		pc_setrestartvalue(sd, 1);
+	}
+	if (sd->mapindex == mapindex)
+		return SETPOS_OK;
+	if (!sd->sc.empty()) {
+		if (sd->sc.cant.warp)
+			return SETPOS_MAPINDEX;
+		for (const auto& it : status_db) {
+			status_change_entry* sce = sd->sc.getSCE(it.first);
+			if (sce == nullptr)
+				continue;
+			if (it.second->flag[SCF_REMOVEONMAPWARP]) {
+				status_change_end(sd, (sc_type)it.first);
+				continue;
+			}
+			if (it.second->flag[SCF_RESTARTONMAPWARP] && it.second->skill_id > 0) {
+				if (sce->timer != INVALID_TIMER)
+					delete_timer(sce->timer, status_change_timer);
+				sce->timer = add_timer(gettick() + skill_get_time(it.second->skill_id, sce->val1), status_change_timer, sd->id, it.first);
+			}
+		}
+	}
+	if (battle_config.loose_ap_on_map && mapdata_flag_vs(map_getmapdata(mapindex)))
+		status_percent_damage(nullptr, sd, 0, 0, 100, 0);
+	return SETPOS_OK;
+}
+// The NPC the player is talking to, or 0. Meanwhile there is no trading.
+void host_talk(map_session_data* sd, int32 npc) {
+	sd->npc_id = npc;
+	if (npc == 0)
+		sd->npc_item_flag = battle_config.item_enabled_npc;
 }
 // The first part of leaving a map. What is saved of the player is read after
 // it, as some of it ends here.
@@ -1372,6 +1477,8 @@ void host_arrive(map_session_data* sd, bool first) {
 	clif_partyinvitationstate(*sd);
 	clif_equipcheckbox(*sd);
 	clif_pet_autofeed_status(sd, false);
+	pc_show_questinfo_reinit(sd);
+	pc_show_questinfo(sd);
 	clif_configuration(sd, CONFIG_CALL, sd->status.disable_call);
 	clif_configuration(sd, CONFIG_DISABLE_SHOWCOSTUMES, sd->status.disable_showcostumes);
 	clif_reputation_list(*sd);
@@ -2249,7 +2356,16 @@ struct script_state* host_script(int32 player, int32 npc, int32 count) {
 	st->state = RUN;
 	st->rid = player;
 	st->oid = npc;
+	map_session_data* sd = map_id2sd(player);
+	if (sd != nullptr)
+		sd->npc_id = npc;
 	return st;
+}
+void host_script_end(struct script_state* st) {
+	aFree(st->stack->stack_data);
+	aFree(st->stack);
+	aFree(st->script);
+	aFree(st);
 }
 void host_value(struct script_state* st, struct script_data* data) { get_val_(st, data, nullptr); }
 std::string host_key(DBMap* db, const char* key) {
@@ -2296,6 +2412,7 @@ struct s_mapiterator* mapit_alloc(enum e_mapitflags flags, enum bl_type types) {
 	mapit->flags = flags;
 	mapit->types = types;
 	mapit->dbi = new DBIterator();
+	mapit->dbi->at = -1;
 	if (types == BL_PC)
 		map_foreachpc(host_gather, mapit->dbi);
 	else if (types == BL_MOB)
@@ -2656,9 +2773,9 @@ bool host_channel_command(map_session_data* sd, const char* command, const char*
 int32 channel_delete(struct Channel* channel, bool force) {
 	if (channel == nullptr)
 		return -1;
-	if (channel->type == CHAN_TYPE_PUBLIC)
+	if (channel->type == CHAN_TYPE_PUBLIC && !force)
 		return -2;
-	if (channel->type == CHAN_TYPE_PRIVATE) {
+	if (channel->type == CHAN_TYPE_PRIVATE || channel->type == CHAN_TYPE_PUBLIC) {
 		host_everywhere("host_channel_gone_all", channel->char_id, 0, 0, 0, channel->name);
 		return 0;
 	}
@@ -2683,7 +2800,7 @@ void host_channel_gone_all(int32 owner, int32 b, int32 c, int32 d, const char* n
 	std::vector<struct Channel*> gone;
 	for (const auto& entry : channel_db->texts) {
 		struct Channel* channel = (struct Channel*)entry.second;
-		if (channel->type == CHAN_TYPE_PRIVATE && channel->char_id == owner && (name[0] == '\0' || strcmpi(name, channel->name) == 0))
+		if ((channel->type == CHAN_TYPE_PRIVATE || (channel->type == CHAN_TYPE_PUBLIC && name[0] != '\0')) && channel->char_id == owner && (name[0] == '\0' || strcmpi(name, channel->name) == 0))
 			gone.push_back(channel);
 	}
 	for (struct Channel* channel : gone) {
@@ -2805,9 +2922,13 @@ void log_cash(const map_session_data* sd, e_log_pick_type type, e_log_cash_type 
 	safesnprintf(text, sizeof(text), "cash: %s (%d) %+d of kind %d", sd->status.name, sd->status.char_id, amount, cash_type);
 	host_audit(text);
 }
-void log_npc(map_session_data* sd, const char* message) { }
+void host_log_npc(const char* name, int32 m, const char* message) {
+	char text[CHAT_SIZE_MAX];
+	safesnprintf(text, sizeof(text), "npc: %s on %s: %s", name, map_mapid2mapname(m), message);
+	host_audit(text);
+}
+void log_npc(map_session_data* sd, const char* message) { host_log_npc(sd->status.name, sd->m, message); }
 void log_chat(e_log_chat_type type, int32 type_id, int32 src_charid, int32 src_accid, const char* map, int32 x, int32 y, const char* dst_charname, const char* message) { }
-void log_atcommand(map_session_data* sd, const char* message) { }
 void log_feeding(const map_session_data* sd, e_log_feeding_type type, t_itemid nameid) { }
 void log_branch(map_session_data* sd) { }
 void log_mvpdrop(const map_session_data* sd, int32 monster_id, t_itemid nameid, t_exp exp) { }
@@ -2838,6 +2959,7 @@ npc_data* host_shop(int32 id, int32 kind, const char* name, const char* exname, 
 	nd->class_ = class_;
 	safestrncpy(nd->name, name, sizeof(nd->name));
 	safestrncpy(nd->exname, exname, sizeof(nd->exname));
+	host_npc_unit(nd);
 	if (nd->subtype == NPCTYPE_BARTER) {
 		std::shared_ptr<s_npc_barter> barter = barter_db.find(nd->exname);
 		if (barter != nullptr)
@@ -3102,7 +3224,7 @@ void host_note_trade(map_session_data* sd) {
 	}
 	host_record("autotrade", sd->status.char_id, &trade);
 }
-bool host_autotrade(map_session_data* sd) {
+bool host_autotrade(map_session_data* sd, int32 timeout) {
 	if (map_getmapflag(sd->m, MF_AUTOTRADE) != battle_config.autotrade_mapflag)
 		clif_displaymessage(sd->fd, msg_txt(sd, 1179));
 	else if (pc_isdead(sd))
@@ -3114,25 +3236,57 @@ bool host_autotrade(map_session_data* sd) {
 		if (battle_config.autotrade_monsterignore)
 			sd->state.block_action |= PCBLOCK_IMMUNE;
 		if (battle_config.at_timeout)
-			status_change_start(nullptr, sd, SC_AUTOTRADE, 10000, 0, 0, 0, 0, battle_config.at_timeout * 60000, SCSTART_NONE);
+			status_change_start(nullptr, sd, SC_AUTOTRADE, 10000, 0, 0, 0, 0, (timeout > 0 ? min(timeout, battle_config.at_timeout) : battle_config.at_timeout) * 60000, SCSTART_NONE);
 		channel_pcquit(sd, 0xF);
 		chrif_save(sd, CSAVE_AUTOTRADE);
 		return true;
 	}
 	return false;
 }
-void host_reopen(map_session_data* sd, bool stays) {
+// Before a reload, which takes everyone off the map for a moment.
+void host_keep_trade(map_session_data* sd) {
+	if (sd->state.vending || sd->state.buyingstore)
+		host_note_trade(sd);
+}
+// Which place of a castle a monster guards (-1 for one that a skill called),
+// -2 for the servants of somebody and those who leave soon, or -3.
+int32 host_role(mob_data* md) {
+	if (md->guardian_data != nullptr && md->guardian_data->number < MAX_GUARDIANS)
+		return md->guardian_data->number;
+	return md->master_id != 0 || md->deletetimer != INVALID_TIMER ? -2 : -3;
+}
+// Gives a guardian its place back.
+void host_post(mob_data* md, int32 number) {
+	host_emperium(md);
+	if (md->guardian_data == nullptr)
+		return;
+	md->guardian_data->number = number;
+	std::shared_ptr<guild_castle> gc = md->guardian_data->castle;
+	if (number >= 0)
+		gc->guardian[number].id = md->id;
+	else {
+		int32 i;
+		ARR_FIND(0, gc->temp_guardians_max, i, gc->temp_guardians[i] == 0);
+		if (i < gc->temp_guardians_max)
+			gc->temp_guardians[i] = md->id;
+	}
+	auto g = guild_search(gc->guild_id);
+	if (g != nullptr)
+		md->guardian_data->guardup_lv = guild_checkskill(g->guild, GD_GUARDUP);
+	status_calc_mob(md, SCO_FIRST);
+}
+void host_reopen(map_session_data* sd, bool stays, bool renewed) {
 	struct host_trade trade;
 	if (!host_recall_trade(sd->status.char_id, &trade))
 		return;
-	if (!stays) {
+	if (!stays && !renewed) {
 		host_forget_trade(sd->status.char_id);
 		return;
 	}
 	int32 count = 0;
 	int8 result = 1;
-	sd->state.autotrade = 1;
-	if (!battle_config.feature_autotrade)
+	sd->state.autotrade = stays;
+	if (stays && !battle_config.feature_autotrade)
 		result = 1;
 	else if (trade.buys) {
 		struct PACKET_CZ_REQ_OPEN_BUYING_STORE_sub items[MAX_BUYINGSTORE_SLOTS];
@@ -3160,8 +3314,10 @@ void host_reopen(map_session_data* sd, bool stays) {
 		result = vending_openvending(*sd, trade.title, data, count, nullptr);
 	}
 	if (result != 0) {
-		host_forget_trade(sd->status.char_id);
-		map_quit(sd);
+		if (stays) {
+			host_forget_trade(sd->status.char_id);
+			map_quit(sd);
+		}
 		return;
 	}
 	pc_setdir(sd, trade.dir, trade.head_dir);
@@ -3171,6 +3327,8 @@ void host_reopen(map_session_data* sd, bool stays) {
 		skill_sit(sd, true);
 		clif_sitting(*sd);
 	}
+	if (!stays)
+		return;
 	if (battle_config.autotrade_monsterignore)
 		sd->state.block_action |= PCBLOCK_IMMUNE;
 	chrif_save(sd, CSAVE_AUTOTRADE);
@@ -3186,27 +3344,28 @@ int32 Sql_NextRow(Sql* self) { return SQL_NO_DATA; }
 void Sql_FreeResult(Sql* self) { }
 size_t Sql_EscapeString(Sql* self, char* to, const char* from) { strcpy(to, from); return strlen(from); }
 
-bool pc_can_use_command(map_session_data* sd, const char* command, AtCommandType type) { return sd->group_id > 0; }
-bool pc_should_log_commands(const map_session_data* sd) { return false; }
-char atcommand_symbol = '@';
-char charcommand_symbol = '#';
 
-struct tm { int32 tm_sec, tm_min, tm_hour, tm_mday, tm_mon, tm_year, tm_wday, tm_yday; };
-// Only asked for the present.
+// Asks the server for a number: `what` says which.
+int64 host_ask(const char* what, int64 a, int64 b, const char* text);
+// The same for a text.
+const char* host_text(const char* what, int64 a);
+
+struct tm { int32 tm_sec, tm_min, tm_hour, tm_mday, tm_mon, tm_year, tm_wday, tm_yday; int64 when; };
 struct tm* localtime(const time_t* when) {
-	static struct tm now;
-	now.tm_sec = date_get_sec();
-	now.tm_min = date_get_min();
-	now.tm_hour = date_get_hour();
-	now.tm_mday = date_get_dayofmonth();
-	now.tm_mon = date_get_month() - 1;
-	now.tm_year = date_get_year() - 1900;
-	now.tm_wday = date_get_dayofweek();
-	now.tm_yday = date_get_dayofyear();
-	return &now;
+	static struct tm made;
+	made.when = *when;
+	made.tm_sec = host_ask("time", *when, 0, "%S");
+	made.tm_min = host_ask("time", *when, 0, "%M");
+	made.tm_hour = host_ask("time", *when, 0, "%H");
+	made.tm_mday = host_ask("time", *when, 0, "%d");
+	made.tm_mon = host_ask("time", *when, 0, "%m") - 1;
+	made.tm_year = host_ask("time", *when, 0, "%Y") - 1900;
+	made.tm_wday = host_ask("time", *when, 0, "%w");
+	made.tm_yday = host_ask("time", *when, 0, "%j") - 1;
+	return &made;
 }
 size_t strftime(char* to, size_t size, const char* format, const struct tm* when) {
-	return safesnprintf(to, size, "%04d-%02d-%02d %02d:%02d", when->tm_year + 1900, when->tm_mon + 1, when->tm_mday, when->tm_hour, when->tm_min);
+	return safesnprintf(to, size, "%s", host_text((std::string("time ") + format).c_str(), when->when));
 }
 void storage_sortitem(struct item* items, uint32 size) {
 	if (!battle_config.client_sort_storage)
@@ -3223,15 +3382,4 @@ void storage_sortitem(struct item* items, uint32 size) {
 		else
 			memset(&items[i], 0, sizeof(struct item));
 	}
-}
-
-// Keeps an account out for so many seconds, or for good with 0.
-void host_ban(int32 account_id, int32 seconds, const char* name);
-int32 chrif_req_login_operation(int32 aid, const char* character_name, enum chrif_req_op operation_type, int32 timediff, int32 val1, int32 val2) {
-	if (operation_type != CHRIF_OP_LOGIN_BAN && operation_type != CHRIF_OP_LOGIN_BLOCK)
-		return 0;
-	map_session_data* sd = map_nick2sd(character_name, false);
-	if (sd != nullptr)
-		host_ban(sd->status.account_id, operation_type == CHRIF_OP_LOGIN_BAN ? timediff : 0, character_name);
-	return 0;
 }

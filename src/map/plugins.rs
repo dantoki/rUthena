@@ -80,7 +80,10 @@ struct Answer {
 /// Refuses plugins that want names which are taken.
 pub(crate) fn check(set: &PluginSet, game: &Game) -> anyhow::Result<()> {
     for command in set.commands() {
-        ensure!(!crate::atcommand::COMMANDS.contains(&&*command.name), "@{} is a command of the server", command.name);
+        let name = &*command.name;
+        let known = crate::atcommand::COMMANDS.contains(&name)
+            || game.rules.as_ref().is_some_and(|rules| rules.at_commands.contains(name));
+        ensure!(!known, "@{name} is a command of the server");
     }
     for name in set.script_commands() {
         let known = crate::script::is_known(rusthena_script::Symbol::new(name));
@@ -102,6 +105,10 @@ impl Instances {
             })
             .collect();
         Self { set: Some(set), slots }
+    }
+
+    pub fn shared_set(&self) -> Option<Arc<PluginSet>> {
+        self.set.clone()
     }
 
     pub fn set(&self) -> Option<&PluginSet> {
@@ -379,7 +386,7 @@ fn linker(engine: &wasmtime::Engine) -> anyhow::Result<Linker<State>> {
             0 => Some(map.game.server_vars().get(var)),
             id => map.players.get(&id).map(|p| p.saved.vars.get(var)),
         };
-        match value.filter(Value::is_true) {
+        match value.filter(|v| !v.is_empty()) {
             Some(value) => write(&mut c, value.as_text().as_bytes(), at, room),
             None => Ok(-1),
         }
@@ -476,7 +483,7 @@ fn linker(engine: &wasmtime::Engine) -> anyhow::Result<Linker<State>> {
         };
         let ok = map.players.contains_key(&id) && map.game.has_map(&to);
         if ok {
-            map.effects.push(Effect::Warp { account_id: id, map: to, pos: Pos::new(x, y) });
+            return Ok(yes(map.warp(id, to, Pos::new(x, y)) == 0));
         }
         Ok(yes(ok))
     })?;
@@ -508,7 +515,7 @@ fn linker(engine: &wasmtime::Engine) -> anyhow::Result<Linker<State>> {
             return Ok(0);
         };
         let area = (Pos::new(pos.x.saturating_sub(3), pos.y.saturating_sub(3)), Pos::new(pos.x + 3, pos.y + 3));
-        let wave = Wave { name: mob.name.clone(), mob, count, area, event: None };
+        let wave = Wave { name: mob.name.clone(), mob, count, area, event: None, first_id: None };
         Ok(state.map.add_wave(&wave, state.now).len() as i32)
     })?;
     Ok(l)

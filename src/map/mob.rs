@@ -17,6 +17,7 @@ use crate::npc::Spawn;
 use crate::path::{Dir, PathFinder, line_is_clear};
 use crate::pc::{Stack, Walk};
 use crate::status;
+use crate::talk::Event;
 
 /// Monsters decide what to do this often.
 pub(crate) const THINK_MS: u64 = 100;
@@ -37,12 +38,16 @@ pub struct Monster {
     pub(crate) state: (u16, u16, u32),
     /// Guardians belong to a guild, which has an emblem.
     pub(crate) guild: (u32, u16),
+    /// How it looks if not like the others of its kind.
+    pub(crate) dress: Option<Box<play::Dress>>,
     pub pos: Pos,
     pub(crate) dir: Dir,
     pub(crate) fighter: Arc<Fighter>,
     pub(crate) walk: Option<Walk>,
+    /// The NPC on whose area it stands.
+    pub(crate) touching: Option<u32>,
     /// Index of the spawn line, for coming back.
-    spawn: Option<usize>,
+    pub(crate) spawn: Option<usize>,
     pub event: Option<Arc<str>>,
     pub(crate) target: Option<u32>,
     pub(crate) attack_ready: u64,
@@ -70,6 +75,7 @@ impl Monster {
             boss: self.mob.boss,
             state: self.state,
             guild: self.guild,
+            dress: self.dress.as_deref(),
         };
         play::mob(&view, look)
     }
@@ -84,7 +90,26 @@ pub struct Wave {
     /// Corners of the area; zeros mean anywhere.
     pub area: (Pos, Pos),
     pub event: Option<Arc<str>>,
+    /// Their ids, one after the other, if somebody already knows them.
+    pub first_id: Option<u32>,
 }
+
+/// A walkable cell in an area; the closest one when the area has none.
+pub(crate) fn random_cell(cells: &crate::cells::Cells, (low, high): (Pos, Pos)) -> Option<Pos> {
+    let anywhere = low == Pos::default() && high == Pos::default();
+    let (low, high) = if anywhere {
+        (Pos::new(1, 1), Pos::new(cells.width().max(2) - 1, cells.height().max(2) - 1))
+    } else {
+        (Pos::new(low.x.min(high.x), low.y.min(high.y)), Pos::new(low.x.max(high.x), low.y.max(high.y)))
+    };
+    let mut rng = rand::rng();
+    (0..PLACE_TRIES)
+        .map(|_| Pos::new(rng.random_range(low.x..=high.x), rng.random_range(low.y..=high.y)))
+        .find(|p| cells.walkable_at(*p))
+        .or_else(|| cells.nearest_walkable(low))
+}
+
+pub const MOST_AT_ONCE: u32 = 1000;
 
 impl Map {
     /// Puts back every monster whose time has come.
@@ -106,7 +131,7 @@ impl Map {
                 (low, Pos::new(pos.x + span.0, pos.y + span.1))
             };
             if let Some(pos) = self.random_cell(area) {
-                self.add_monster(mob, name, level, pos, event, Some(index), now);
+                self.add_monster(None, mob, name, level, pos, event, Some(index), now);
             }
         }
     }
@@ -114,34 +139,25 @@ impl Map {
     /// Returns the ids of the new monsters.
     pub(crate) fn add_wave(&mut self, wave: &Wave, now: u64) -> Vec<u32> {
         let mut ids = Vec::new();
-        for _ in 0..wave.count.min(1000) {
+        for n in 0..wave.count.min(MOST_AT_ONCE) {
             if let Some(pos) = self.random_cell(wave.area) {
                 let level = wave.mob.level;
                 let event = wave.event.clone();
-                ids.push(self.add_monster(wave.mob.clone(), wave.name.clone(), level, pos, event, None, now));
+                let id = wave.first_id.map(|first| first + n);
+                ids.push(self.add_monster(id, wave.mob.clone(), wave.name.clone(), level, pos, event, None, now));
             }
         }
         ids
     }
 
-    /// A walkable cell in an area; the closest one when the area has none.
-    pub(crate) fn random_cell(&self, (low, high): (Pos, Pos)) -> Option<Pos> {
-        let anywhere = low == Pos::default() && high == Pos::default();
-        let (low, high) = if anywhere {
-            (Pos::new(1, 1), Pos::new(self.cells.width().max(2) - 1, self.cells.height().max(2) - 1))
-        } else {
-            (Pos::new(low.x.min(high.x), low.y.min(high.y)), Pos::new(low.x.max(high.x), low.y.max(high.y)))
-        };
-        let mut rng = rand::rng();
-        (0..PLACE_TRIES)
-            .map(|_| Pos::new(rng.random_range(low.x..=high.x), rng.random_range(low.y..=high.y)))
-            .find(|p| self.cells.walkable_at(*p))
-            .or_else(|| self.cells.nearest_walkable(low))
+    pub(crate) fn random_cell(&self, area: (Pos, Pos)) -> Option<Pos> {
+        random_cell(&self.cells, area)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn add_monster(
         &mut self,
+        id: Option<u32>,
         mob: Arc<Mob>,
         name: String,
         level: u16,
@@ -150,7 +166,7 @@ impl Map {
         spawn: Option<usize>,
         now: u64,
     ) -> u32 {
-        let id = self.game.new_id();
+        let id = id.unwrap_or_else(|| self.game.new_id());
         const EMPERIUM: u32 = 1288;
         let emperium = mob.id == EMPERIUM;
         self.put_new_monster(id, mob, name, level, pos, event, spawn, now);
@@ -187,12 +203,14 @@ impl Map {
             speed: mob.speed,
             state: (0, 0, 0),
             guild: (0, 0),
+            dress: None,
             name,
             level,
             pos,
             dir: Dir::South,
             fighter: fighter.clone(),
             walk: None,
+            touching: None,
             spawn,
             event,
             target: None,
@@ -453,6 +471,24 @@ impl Map {
             self.monster_grid.shift(id, from, to);
             self.monster_sight(id, from, to, now);
             self.stepped(id, from);
+            self.monster_touches(id);
+        }
+    }
+
+    /// Runs the `OnTouchNPC` of an area that a monster walks into.
+    fn monster_touches(&mut self, id: u32) {
+        if self.touchable.is_empty() {
+            return;
+        }
+        let Some(pos) = self.monsters.get(&id).map(|m| m.pos) else { return };
+        let hit = self.touchable.iter().filter_map(|npc| self.npcs.get(npc)).find(|s| s.touches_monsters(pos));
+        let hit = hit.map(|s| s.npc.clone());
+        let Some(monster) = self.monsters.get_mut(&id) else { return };
+        let before = std::mem::replace(&mut monster.touching, hit.as_ref().map(|npc| npc.id));
+        if let Some(npc) = hit.filter(|npc| before != Some(npc.id))
+            && let Some(label) = npc.label("OnTouchNPC")
+        {
+            self.events.push_back(Event { npc, label });
         }
     }
 

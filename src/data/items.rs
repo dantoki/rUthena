@@ -62,7 +62,7 @@ impl ItemType {
 }
 
 /// A script that is compiled when first needed.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct LazyScript {
     text: Option<String>,
     program: OnceLock<Option<Arc<Program>>>,
@@ -90,7 +90,7 @@ impl LazyScript {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Item {
     pub id: u32,
     pub aegis: String,
@@ -128,7 +128,7 @@ pub struct Item {
     pub script: LazyScript,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Items {
     by_id: HashMap<u32, Arc<Item>>,
     /// Lower-case database names.

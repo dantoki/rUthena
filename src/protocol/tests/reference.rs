@@ -91,7 +91,7 @@ fn created_character() {
 #[test]
 fn map_entry_packets() {
     same("account", &server::map_account(2_000_001));
-    same("expansion", &server::inventory_expansion());
+    same("expansion", &server::inventory_expansion(0));
     same("accepted", &server::map_accepted(tick_at("accepted", 2), Pos::new(112, 215), 0));
     same("friends", &server::friends_empty());
     same("change_map", &server::change_map("prontera", Pos::new(112, 215)));

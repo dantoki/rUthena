@@ -87,7 +87,8 @@ fn world() -> (World, UnboundedReceiver<WorldEvent>) {
     let cells = HashMap::from([("a".to_owned(), open()), ("b".to_owned(), open())]);
     let mut data = GameData::empty(Ruleset::PreRenewal);
     let warp = "a,50,50,0\twarp\tgate\t1,1,b,20,20\n";
-    data.npcs.entries = rusthena_script::file::parse("test.txt", warp, &data.names).0;
+    std::sync::Arc::get_mut(&mut data.npcs).unwrap().entries =
+        rusthena_script::file::parse("test.txt", warp, &data.names).0;
     let (tx, rx) = unbounded_channel();
     let world = World::start(
         cells,
@@ -96,7 +97,7 @@ fn world() -> (World, UnboundedReceiver<WorldEvent>) {
         Rates::default(),
         Default::default(),
         2,
-        Box::new(rusthena_plugins::PluginSet::empty),
+        (Box::new(rusthena_plugins::PluginSet::empty), Box::new(|| anyhow::bail!("no files"))),
         tx,
     )
     .unwrap();

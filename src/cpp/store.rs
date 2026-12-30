@@ -191,6 +191,18 @@ pub enum Node {
     },
 }
 
+impl Node {
+    fn each_value(&self, mut act: impl FnMut(&Value)) {
+        match self {
+            Self::Record { values, .. } => values.iter().for_each(act),
+            Self::List { values, .. } | Self::Args(values, _) => values.iter().for_each(act),
+            Self::Loose(fields) => fields.iter().for_each(|f| act(&f.1)),
+            Self::Map(map) => map.entries.iter().for_each(|e| act(&e.1)),
+            Self::Text(_) | Self::Free | Self::Wide { .. } => {}
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Map {
     pub of: TypeId,
@@ -277,7 +289,7 @@ impl Store {
     /// Makes everything that is live a table for all maps.
     pub fn into_tables(mut self, globals: &mut HashMap<u32, Value, Plain>) -> Arc<Vec<Slot>> {
         let fix = |value: &mut Value| {
-            if let Value::Obj(obj) | Value::Iter(obj, _) = value {
+            if let Value::Obj(obj) | Value::Iter(obj, _) | Value::Field(obj, _) = value {
                 *obj = Obj::new(Place::Fixed, obj.at() as u32, 0);
             }
         };
@@ -343,6 +355,20 @@ impl Store {
         Some(&mut slot.node)
     }
 
+    /// This map's own copy of a whole table, to add or remove entries.
+    pub fn own_map(&mut self, obj: Obj) -> Option<&mut Map> {
+        if obj.place() != Place::Fixed {
+            return None;
+        }
+        if !matches!(self.node(obj), Some(Node::Map(_))) {
+            return None;
+        }
+        match self.own_node(obj) {
+            Some(Node::Map(map)) => Some(map),
+            _ => None,
+        }
+    }
+
     /// The same for a struct without a class.
     pub fn set_loose_in_table(&mut self, obj: Obj, name: Sym, value: i64) -> bool {
         let Some(Node::Loose(fields)) = self.own_node(obj) else { return false };
@@ -369,9 +395,10 @@ impl Store {
         }
     }
 
+    /// To change it. Of an entry in a table, the map gets its own copy.
     pub fn node_mut(&mut self, obj: Obj) -> Option<&mut Node> {
         let list = match obj.place() {
-            Place::Fixed => return None,
+            Place::Fixed => return self.own_node(obj),
             Place::Live => &mut self.live,
             Place::Temp => &mut self.temp,
         };
@@ -445,17 +472,12 @@ impl Store {
             }
         };
         roots.for_each(|v| reach(live, &mut open, &v));
+        for slot in self.own.values() {
+            slot.node.each_value(|v| reach(live, &mut open, v));
+        }
         while let Some(at) = open.pop() {
             let node = std::mem::take(&mut live[at as usize].node);
-            match &node {
-                Node::Record { values, .. } => values.iter().for_each(|v| reach(live, &mut open, v)),
-                Node::List { values, .. } | Node::Args(values, _) => {
-                    values.iter().for_each(|v| reach(live, &mut open, v));
-                }
-                Node::Loose(fields) => fields.iter().for_each(|f| reach(live, &mut open, &f.1)),
-                Node::Map(map) => map.entries.iter().for_each(|e| reach(live, &mut open, &e.1)),
-                Node::Text(_) | Node::Free | Node::Wide { .. } => {}
-            }
+            node.each_value(|v| reach(live, &mut open, v));
             live[at as usize].node = node;
         }
         for at in 0..self.live.len() {

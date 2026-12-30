@@ -150,13 +150,18 @@ impl Value {
 
     pub fn is_true(&self) -> bool {
         match self {
-            Self::Str(s) => !s.is_empty(),
+            // As in rAthena, a text counts as the number it begins with.
+            Self::Str(s) => parse_int(s) != 0,
             other => other.as_int() != 0,
         }
     }
 
-    fn is_empty(&self) -> bool {
-        !self.is_true()
+    /// Such a value is not kept.
+    pub fn is_empty(&self) -> bool {
+        match self {
+            Self::Str(s) => s.is_empty(),
+            other => other.as_int() == 0,
+        }
     }
 }
 
@@ -170,6 +175,26 @@ impl From<bool> for Value {
     fn from(v: bool) -> Self {
         Self::Int(v.into())
     }
+}
+
+/// Reads a number like C's `strtol`: base 0 stands for the one its start
+/// shows, `0x` or `0`.
+pub fn parse_based(text: &str, base: u32) -> i64 {
+    let text = text.trim_start();
+    let (negative, digits) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let hex = digits.strip_prefix("0x").or_else(|| digits.strip_prefix("0X"));
+    let (base, digits) = match (base, hex) {
+        (0 | 16, Some(rest)) => (16, rest),
+        (0, None) if digits.starts_with('0') => (8, digits),
+        (0, None) => (10, digits),
+        (base, _) => (base.clamp(2, 36), digits),
+    };
+    let end = digits.find(|c: char| !c.is_digit(base)).unwrap_or(digits.len());
+    let value = if end == 0 { 0 } else { i64::from_str_radix(&digits[..end], base).unwrap_or(i64::MAX) };
+    if negative { -value } else { value }
 }
 
 pub fn parse_int(s: &str) -> i64 {

@@ -11,8 +11,8 @@ use rusthena_data::{Ruleset, Source};
 use rusthena_script::{Names, Symbol};
 use tracing::{debug, info, warn};
 
-use super::Rules;
 use super::names::{self, Native, native};
+use super::{Rules, Texts};
 use crate::game::Rates;
 use crate::npc::NOWHERE;
 
@@ -71,7 +71,7 @@ pub(super) const HEADERS: [&str; 52] = [
     "map/chrif",
     "map/skills/skill_impl",
 ];
-const CODE: [&str; 35] = [
+const CODE: [&str; 37] = [
     "map",
     "itemdb",
     "battle",
@@ -107,6 +107,8 @@ const CODE: [&str; 35] = [
     "intif",
     "chrif",
     "npc",
+    "pc_groups",
+    "atcommand",
 ];
 /// What rAthena's character server does, except for its database and network.
 const HUB_HEADERS: [&str; 26] = [
@@ -156,17 +158,21 @@ pub(super) const INSIDE: [&str; 3] = ["packets_struct.hpp", "clif_packetdb.hpp",
 pub(super) const CLIENT: i64 = 20250716;
 
 /// Functions that ours in host.hpp wrap; there they are called `original_*`.
-const WRAPPED: [(&str, &[&str]); 8] = [
+const WRAPPED: [(&str, &[&str]); 11] = [
     ("pc", &["pc_paycash("]),
     ("cashshop", &["cashshop_buylist("]),
     ("npc", &["npc_buylist(", "npc_cashshop_buylist(", "npc_barter_purchase("]),
-    ("clif", &["clif_skill_nodamage(", "clif_parse_WisMessage(", "clif_parse_stylist_buy("]),
+    ("map", &["map_setmapflag_sub("]),
+    ("atcommand", &["ACMD_FUNC(mapinfo)"]),
+    ("battle", &["battle_set_value("]),
+    ("clif", &["clif_refresh(", "clif_skill_nodamage(", "clif_parse_WisMessage(", "clif_parse_stylist_buy("]),
     ("party", &["party_reply_invite(", "party_member_added(", "party_recv_info("]),
     ("guild", &["guild_reply_invite(", "guild_member_added(", "guild_recv_info("]),
     ("channel", &["channel_pccolor(", "channel_pcsetopt("]),
     (
         "script",
         &[
+            "BUILDIN_FUNC(questinfo)",
             "BUILDIN_FUNC(channel_create)",
             "BUILDIN_FUNC(channel_setopt)",
             "BUILDIN_FUNC(channel_setcolor)",
@@ -255,7 +261,8 @@ pub fn load(source: &Source, names: &Names, rates: Rates) -> anyhow::Result<Rule
     let own = |name: &str, text: &str| (name.to_owned(), text.to_owned());
     let shared = own("shared.hpp", include_str!("shared.hpp"));
     let host = own("host.hpp", include_str!("host.hpp"));
-    files.splice(HEADERS.len()..HEADERS.len(), [shared.clone(), host]);
+    let own_commands = own("commands.hpp", include_str!("commands.hpp"));
+    files.splice(HEADERS.len()..HEADERS.len(), [shared.clone(), host, own_commands]);
     let mut defines = vec![("PACKETVER", CLIENT)];
     if source.ruleset == Ruleset::PreRenewal {
         defines.push(("PRERE", 1));
@@ -263,6 +270,9 @@ pub fn load(source: &Source, names: &Names, rates: Rates) -> anyhow::Result<Rule
     let options = Options { natives: &names::all(), hosted: &[], defines: &defines };
     let mut scripts = Vec::new();
     let mut commands = HashMap::new();
+    let mut at_commands = HashSet::new();
+    let texts = texts(source)?;
+    let settings = settings(source, rates)?;
     let mut index = source.read("db/map_index.txt")?;
     let own = "db/import/map_index.txt";
     if source.path(own).is_file() {
@@ -277,25 +287,77 @@ pub fn load(source: &Source, names: &Names, rates: Rates) -> anyhow::Result<Rule
             for (name, error) in program.skipped() {
                 debug!("rule {name} is not read: {error}");
             }
-            loader.tables(program, rates)?;
+            loader.tables(program, &settings)?;
             commands = script_commands(program, loader)?;
+            at_commands = at_command_names(program, loader)?;
             Ok(())
         })?;
         anyhow::Ok((program, hub.join().map_err(|_| anyhow::anyhow!("reading the rules of the hub failed"))??))
     })?;
     info!("{} skills with rules, {} scripts, read in {:?}", program.skills().count(), scripts.len(), start.elapsed());
-    let messages = messages(&source.read("conf/msg_conf/map_msg.conf")?);
+    let text = source.read("rules/map/map.hpp")?;
+    let flags = flag_names(&text);
+    let flags = flags.filter_map(|flag| Some((program.constant(&format!("MF_{flag}"))?, flag.to_ascii_lowercase())));
+    let flags = flags.collect();
     let names = maps.iter().map(|(name, number)| (*number, name.clone())).collect();
     Ok(Rules {
         program: Arc::new(program),
         hub: Arc::new(hub),
-        scripts,
-        maps,
-        names,
-        messages,
-        commands,
+        scripts: scripts.into(),
+        maps: maps.into(),
+        names: Arc::new(names),
+        commands: commands.into(),
+        at_commands: at_commands.into(),
+        flags: Arc::new(flags),
+        texts: texts.into(),
+        barters: barters(source)?.into(),
+        settings: Arc::new(settings.into_iter().collect()),
         trees: Default::default(),
     })
+}
+
+/// The file with shops that take items, if there is one.
+pub(crate) fn barters(source: &Source) -> anyhow::Result<String> {
+    const FILE: &str = "npc/barters.yml";
+    if source.path(FILE).is_file() { source.read(FILE) } else { Ok(String::new()) }
+}
+
+/// The texts for players, and those the rules open like files.
+pub(crate) fn texts(source: &Source) -> anyhow::Result<Texts> {
+    let files = FILES.into_iter().filter_map(|file| Some((file.to_owned(), source.read(file).ok()?)));
+    let revision = source.read("rules/COMMIT").ok().map(|text| ("revision".to_owned(), text.trim().to_owned()));
+    let messages = messages(&source.read("conf/msg_conf/map_msg.conf")?);
+    Ok(Texts { messages, files: files.chain(revision).collect() })
+}
+
+/// The settings of `conf/battle` in the order of reading, then own ones, which
+/// win, and last the server's rates in place of rAthena's.
+pub fn settings(source: &Source, rates: Rates) -> anyhow::Result<Vec<(String, String)>> {
+    let own = "conf/import/battle_conf.txt".to_owned();
+    let own = Some(own).filter(|file| source.path(file).is_file());
+    let mut all = Vec::new();
+    for file in source.files("conf/battle").into_iter().chain(own) {
+        for line in source.read(&file)?.lines() {
+            let line = line.split("//").next().unwrap_or_default();
+            if let Some((name, value)) = line.split_once(':').filter(|(name, _)| name.trim() != "import") {
+                all.push((name.trim().to_owned(), value.trim().to_owned()));
+            }
+        }
+    }
+    let drops = ["common", "heal", "use", "equip", "card"]
+        .into_iter()
+        .flat_map(|kind| ["", "_boss", "_mvp"].map(|of| (format!("item_rate_{kind}{of}"), rates.drop)));
+    let others = [
+        ("base_exp_rate", rates.base_exp),
+        ("job_exp_rate", rates.job_exp),
+        ("mvp_exp_rate", rates.base_exp),
+        ("death_penalty_type", 1),
+        ("death_penalty_base", rates.death_penalty * 100),
+        ("death_penalty_job", rates.death_penalty * 100),
+    ];
+    let rates = others.map(|(name, value)| (name.to_owned(), value)).into_iter().chain(drops);
+    all.extend(rates.map(|(name, value)| (name, value.to_string())));
+    Ok(all)
 }
 
 fn load_hub(
@@ -331,6 +393,30 @@ fn load_hub(
         }
     })?;
     Ok(program)
+}
+
+/// The names in `enum e_mapflag`.
+fn flag_names(text: &str) -> impl Iterator<Item = &str> {
+    let list = text.split("enum e_mapflag").nth(1).and_then(|t| t.split('}').next()).unwrap_or_default();
+    let names = list.lines().filter_map(|line| line.trim().strip_prefix("MF_"));
+    let names = names.map(|line| line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').next().unwrap_or(line));
+    names.filter(|name| !matches!(*name, "MIN" | "MAX" | "INVALID"))
+}
+
+/// Texts the rules open like files.
+const FILES: [&str; 1] = ["conf/motd.txt"];
+/// Commands of this server that rAthena does not have.
+const OWN_COMMANDS: [&str; 2] = ["plugins", "reloadplugins"];
+
+/// All `@commands` and their aliases.
+fn at_command_names(program: &Program, host: &mut Loader) -> Result<HashSet<String>> {
+    let names = program.call(host, "host_command_names", &mut [])?;
+    let mut names: HashSet<String> = program.string(host, names)?.split_whitespace().map(str::to_owned).collect();
+    let entries = host.source.entries_of("conf/atcommands.yml").unwrap_or_default();
+    for alias in entries.iter().filter_map(|e| e.get("Aliases")).flat_map(Yaml::list) {
+        names.extend(alias.as_text().map(str::to_ascii_lowercase));
+    }
+    Ok(names)
 }
 
 /// The table with all script commands and their functions.
@@ -401,37 +487,17 @@ impl<'a> Loader<'a> {
         }
     }
 
-    fn tables(&mut self, program: &Program, rates: Rates) -> Result<()> {
+    fn tables(&mut self, program: &Program, settings: &[(String, String)]) -> Result<()> {
         program.call(self, "battle_set_defaults", &mut [])?;
-        // Own settings come last and win.
-        let own = "conf/import/battle_conf.txt".to_owned();
-        let own = Some(own).filter(|file| self.source.path(file).is_file());
-        for file in self.source.files("conf/battle").into_iter().chain(own) {
-            let text = self.source.read(&file).map_err(|e| Error::new(format!("{e:#}")))?;
-            for line in text.lines() {
-                let line = line.split("//").next().unwrap_or_default();
-                let Some((name, value)) = line.split_once(':') else { continue };
-                let (name, value) = (name.trim().to_owned(), value.trim().to_owned());
-                let mut args = [program.new_text(self, name.clone()), program.new_text(self, value)];
-                if program.call(self, "battle_set_value", &mut args)?.is_null() && name != "import" {
-                    debug!("{file}: nothing uses {name}");
-                }
+        for (name, value) in settings {
+            if name == "enable_spy" {
+                program.call(self, "host_enable_spy", &mut [Value::Int(config_switch(value))])?;
+                continue;
             }
-        }
-        let drops = ["common", "heal", "use", "equip", "card"]
-            .into_iter()
-            .flat_map(|kind| ["", "_boss", "_mvp"].map(|of| (format!("item_rate_{kind}{of}"), rates.drop)));
-        let others = [
-            ("base_exp_rate", rates.base_exp),
-            ("job_exp_rate", rates.job_exp),
-            ("mvp_exp_rate", rates.base_exp),
-            ("death_penalty_type", 1),
-            ("death_penalty_base", rates.death_penalty * 100),
-            ("death_penalty_job", rates.death_penalty * 100),
-        ];
-        for (name, value) in others.map(|(name, value)| (name.to_owned(), value)).into_iter().chain(drops) {
-            let mut args = [program.new_text(self, name), program.new_text(self, value.to_string())];
-            program.call(self, "battle_set_value", &mut args)?;
+            let mut args = [name, value].map(|text| program.new_text(self, text.clone()));
+            if program.call(self, "battle_set_value", &mut args)?.is_null() {
+                debug!("no rule uses the setting {name}");
+            }
         }
         program.call(self, "battle_adjust_conf", &mut [])?;
         let config = program.global(self, "inter_config")?;
@@ -446,6 +512,11 @@ impl<'a> Loader<'a> {
         }
         program.call(self, "status_readdb", &mut [Value::Int(0)])?;
         program.call(self, "packetdb_readdb", &mut [])?;
+        program.call(self, "atcommand_doload", &mut [])?;
+        for name in OWN_COMMANDS {
+            let name = program.new_text(self, name.to_owned());
+            program.call(self, "host_add_command", &mut [name])?;
+        }
         // All others need nothing around them, new ones included.
         for name in program.databases().map(str::to_owned).collect::<Vec<_>>() {
             let table = program.global(self, &name)?.obj()?;
@@ -488,6 +559,8 @@ impl<'a> Loader<'a> {
             let mark = self.state.store.temp_count();
             let node = self.node(program, "", entry)?;
             if let Err(e) = program.method_by_name(self, table, parse, &mut [node]) {
+                #[cfg(test)]
+                self.problem.get_or_insert(anyhow::anyhow!("{path}: {e}"));
                 warn!("{path}: {}: {e}", entry.text("Id").or(entry.text("Item")).unwrap_or_default());
             }
             self.state.store.cut_temp(mark);
@@ -573,6 +646,18 @@ impl<'a> Loader<'a> {
 /// `YamlDatabase::asX`: a number or nothing if it does not fit.
 fn number(text: &str, low: i64, high: i64) -> Option<i64> {
     text.trim().parse::<i64>().ok().filter(|v| (low..=high).contains(v))
+}
+
+/// The value of a setting: a number or a word such as `yes`.
+pub(super) fn config_switch(text: &str) -> i64 {
+    match text.trim().to_ascii_lowercase().as_str() {
+        "on" | "yes" | "oui" | "ja" | "si" => 1,
+        "off" | "no" | "non" | "nein" => 0,
+        number => match number.strip_prefix("0x") {
+            Some(hex) => i64::from_str_radix(hex, 16).unwrap_or(0),
+            None => rusthena_script::value::parse_int(number),
+        },
+    }
 }
 
 /// The value behind a name that scripts and tables use.
@@ -724,22 +809,14 @@ impl Host for Loader<'_> {
                 };
                 Ok(Value::Int(all.entries.iter().find(|e| same(&e.1)).map_or(0, |e| e.0)))
             }
-            ParseRoulette => Ok(Value::Null),
             SetConstant => {
                 let name = program.string(self, args[0])?.to_ascii_lowercase();
                 self.constants.insert(name, args[1].int()?);
                 Ok(true.into())
             }
             ConfigSwitch => {
-                let text = program.string(self, args[0])?.to_ascii_lowercase();
-                Ok(Value::Int(match text.trim() {
-                    "on" | "yes" | "oui" | "ja" | "si" => 1,
-                    "off" | "no" | "non" | "nein" => 0,
-                    number => match number.strip_prefix("0x") {
-                        Some(hex) => i64::from_str_radix(hex, 16).unwrap_or(0),
-                        None => rusthena_script::value::parse_int(number),
-                    },
-                }))
+                let text = program.string(self, args[0])?;
+                Ok(Value::Int(config_switch(&text)))
             }
             ScriptConstant => {
                 let name = program.string(self, args[0])?;

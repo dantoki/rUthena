@@ -15,7 +15,9 @@ workspace = true
 serde_json = "1"
 anyhow.workspace = true
 chrono = "0.4"
+fancy-regex = "0.18"
 flate2 = "1"
+md-5 = "0.10"
 rand = "0.10"
 rusthena-data = { path = "../data" }
 rusthena-plugins = { path = "../plugins" }

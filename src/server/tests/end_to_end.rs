@@ -1,7 +1,8 @@
 //! Plays on a complete server over real sockets.
 //!
 //! Uses the in-memory database, or a real one when `RUSTHENA_TEST_DATABASE` is
-//! set to an empty MariaDB database.
+//! set to a MariaDB database whose user may create others: every test gets its
+//! own, as a server does not share one.
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
@@ -20,6 +21,7 @@ use rusthena_protocol::wire::Writer;
 use rusthena_server::config::{Config, Mode, Start};
 use rusthena_server::db::Db;
 use rusthena_server::{Server, password};
+use sqlx::Connection as _;
 
 const PASSWORD: &str = "secret1";
 
@@ -28,9 +30,45 @@ struct Game {
     db: Arc<Db>,
     address: SocketAddr,
     tag: u32,
+    own: Own,
 }
 
-/// Every test gets its own server; names are unique in a shared database.
+/// The database of one test, which goes with it.
+struct Own {
+    url: String,
+    created: Option<(String, String)>,
+}
+
+impl Own {
+    async fn new(tag: u32) -> Self {
+        let Ok(url) = std::env::var("RUSTHENA_TEST_DATABASE") else {
+            return Self { url: "memory".into(), created: None };
+        };
+        let name = format!("e2e_{tag}");
+        run(&url, format!("DROP DATABASE IF EXISTS {name}; CREATE DATABASE {name}")).await.unwrap();
+        Self { url: format!("{}/{name}", url.rsplit_once('/').unwrap().0), created: Some((url, name)) }
+    }
+}
+
+impl Drop for Own {
+    fn drop(&mut self) {
+        let Some((url, name)) = self.created.take() else { return };
+        // The runtime of the test may be ending.
+        let drop = async move { run(&url, format!("DROP DATABASE {name}")).await };
+        let work = move || tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(drop);
+        if !matches!(std::thread::spawn(work).join(), Ok(Ok(()))) {
+            eprintln!("a test database is left");
+        }
+    }
+}
+
+async fn run(url: &str, sql: String) -> sqlx::Result<()> {
+    let mut db = sqlx::MySqlConnection::connect(url).await?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).execute(&mut db).await?;
+    db.close().await
+}
+
+/// Every test gets its own server.
 async fn game(accounts: usize) -> Game {
     game_with(accounts, &[]).await
 }
@@ -61,19 +99,15 @@ async fn game_with(accounts: usize, plugins: &[&str]) -> Game {
     let allowed: Config = toml::from_str(&format!("[plugins]\n{plugins}")).unwrap();
     static TAG: AtomicU32 = AtomicU32::new(0);
     let tag = std::process::id() % 100_000 * 100 + TAG.fetch_add(1, Ordering::Relaxed);
-    let database = std::env::var("RUSTHENA_TEST_DATABASE").unwrap_or_else(|_| "memory".into());
-    // The first one creates the tables, so they take turns.
-    static OPENING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let turn = OPENING.lock().await;
-    let db = Db::open(&database).await.unwrap();
-    drop(turn);
+    let own = Own::new(tag).await;
+    let db = Db::open(&own.url).await.unwrap();
     let hash = password::hash(PASSWORD.as_bytes()).unwrap();
     for i in 0..accounts {
         db.create_account(&format!("u{tag}_{i}"), &hash, true).await.unwrap().unwrap();
     }
     let server = Server::start(config(allowed.plugins), db).await.unwrap();
     let address = (Ipv4Addr::LOCALHOST, server.ports.login).into();
-    Game { db: server.db(), server, address, tag }
+    Game { db: server.db(), server, address, tag, own }
 }
 
 impl Game {
@@ -86,6 +120,10 @@ impl Game {
     }
 
     async fn restart(self) -> Self {
+        self.restart_with(config(Grants::new())).await
+    }
+
+    async fn restart_with(self, config: Config) -> Self {
         self.server.stop().await.unwrap();
         let mut db = self.db;
         let db = loop {
@@ -95,9 +133,9 @@ impl Game {
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         };
-        let server = Server::start(config(Grants::new()), db).await.unwrap();
+        let server = Server::start(config, db).await.unwrap();
         let address = (Ipv4Addr::LOCALHOST, server.ports.login).into();
-        Self { db: server.db(), server, address, tag: self.tag }
+        Self { db: server.db(), server, address, tag: self.tag, own: self.own }
     }
 
     async fn join(&self, i: usize) -> Player {
@@ -114,6 +152,56 @@ impl Game {
         }
         panic!("account {i} stays locked");
     }
+}
+
+/// Two of them would overwrite each other's players.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_server_on_the_same_database_does_not_start() {
+    let game = game(1).await;
+    if game.own.created.is_none() {
+        return;
+    }
+    let other = Server::start(config(Grants::new()), Db::open(&game.own.url).await.unwrap()).await;
+    let refused = other.err().expect("the second one started").to_string();
+    assert!(refused.contains("another Rusthena server"), "{refused}");
+    // Free again as soon as the first has saved everyone.
+    let game = game.restart().await;
+    game.server.stop().await.unwrap();
+}
+
+/// A save of zeny and items at once is also seen at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_character_is_never_read_half_saved() {
+    let game = game(1).await;
+    let player = game.join(0).await;
+    let account = player.login.account_id;
+    drop(player);
+    drop(game.rejoin(0).await);
+    let db = game.db.clone();
+    game.server.stop().await.unwrap();
+    let mut saved = db.load(account, 0).await.unwrap().unwrap();
+    let item = saved.inventory.iter().flatten().next().unwrap().clone();
+    let writer = db.clone();
+    let saves = tokio::spawn(async move {
+        for n in 1..=300_u16 {
+            saved.character.zeny = n.into();
+            saved.inventory = vec![Some(rusthena_map::Stack { amount: n, ..item.clone() })];
+            writer
+                .save(&Changes { players: vec![saved.clone()], records: Vec::new() }, &Default::default())
+                .await
+                .unwrap();
+        }
+    });
+    let mut seen = std::collections::HashSet::new();
+    while !saves.is_finished() {
+        let read = db.load(account, 0).await.unwrap().unwrap();
+        if read.inventory.len() == 1 {
+            assert_eq!(read.character.zeny, u32::from(read.inventory[0].as_ref().unwrap().amount));
+            seen.insert(read.character.zeny);
+        }
+    }
+    saves.await.unwrap();
+    assert!(seen.len() > 1, "{seen:?}");
 }
 
 /// The goal of milestone 1.
@@ -228,7 +316,8 @@ const PIN_CHANGE: u16 = 0x08be;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pin_is_chosen_changed_and_guarded() {
-    let game = game(1).await;
+    // Off unless the config asks for it.
+    let game = game(1).await.restart_with(Config { pin: true, ..config(Grants::new()) }).await;
     let ticket = async || login(game.address, &game.user(0), PASSWORD).await.unwrap();
 
     let first = ticket().await.unwrap();
@@ -397,10 +486,11 @@ async fn garbage_and_floods_only_end_their_own_connection() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_character_fights_loots_and_keeps_everything() {
     let game = game(1).await;
-    assert!(game.db.set_game_master(&game.user(0), true).await.unwrap());
+    assert!(game.db.set_group(&game.user(0), 99).await.unwrap());
     let mut a = game.join(0).await;
     a.connection.expect(&[0x00bd]).await.unwrap();
-    for command in ["@level 97", "@stat 500", "@zeny 12345", "@item Knife 1", "@item 501 7", "@warp prontera 150 326"] {
+    for command in ["@blvl 97", "@stpoint 500", "@zeny 12345", "@item Knife 1", "@item 501 7", "@warp prontera 150 325"]
+    {
         a.say(command).await.unwrap();
     }
     a.map_change().await.unwrap();
@@ -488,7 +578,7 @@ async fn shops_go_on_without_their_owner() {
     const JELLOPY: u32 = 909;
     let mut game = game(2).await;
     for i in 0..2 {
-        assert!(game.db.set_game_master(&game.user(i), true).await.unwrap());
+        assert!(game.db.set_group(&game.user(i), 99).await.unwrap());
     }
     let mut buyer = game.join(0).await;
     for command in ["@job 5", "@zeny 5000", "@item 909 1", "@item 6377 5"] {
@@ -571,7 +661,7 @@ async fn a_plugin_works_on_a_real_server() {
     assert_eq!(String::from_utf8_lossy(&answer[4..]), expected);
     drop(a);
 
-    assert!(game.db.set_game_master(&game.user(1), true).await.unwrap());
+    assert!(game.db.set_group(&game.user(1), 99).await.unwrap());
     let mut b = game.join(1).await;
     b.connection.expect(&[0x00bd]).await.unwrap();
     b.say("@warp prontera 150 183").await.unwrap();
@@ -706,6 +796,119 @@ async fn emblems_settings_and_party_searches_go_over_http() {
     assert!(out, "the token outlives the connection");
     for kind in ["guild", "party"] {
         game.db.save(&record(kind, None), &Default::default()).await.unwrap();
+    }
+    game.server.stop().await.unwrap();
+}
+
+/// Waits for a line in the chat with these words.
+async fn hears(player: &mut Player, words: &str) -> String {
+    loop {
+        let packet = player.connection.expect(&[0x008e]).await.unwrap_or_else(|e| panic!("no {words:?}: {e:#}"));
+        let text = String::from_utf8_lossy(&packet[4..]).trim_end_matches('\0').to_owned();
+        if text.contains(words) {
+            return text;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn game_masters_manage_accounts() {
+    let game = game(2).await;
+    game.db.set_group(&game.user(0), 99).await.unwrap();
+    let mut master = game.join(0).await;
+    let mut other = game.join(1).await;
+    let (id, name) = (other.login.account_id, game.name(1));
+    let user = game.user(1);
+
+    // Who is this?
+    master.say("@accinfo Nobody%").await.unwrap();
+    hears(&mut master, "No matches were found").await;
+    master.say(&format!("@accinfo Hero{}%", game.tag)).await.unwrap();
+    hears(&mut master, "following 2 results").await;
+    let line = hears(&mut master, &name).await;
+    assert_eq!(line, format!("[AID: {id}] {name} | Novice | Level: 1/1 | Online"));
+    master.say(&format!("@accinfo {id}")).await.unwrap();
+    hears(&mut master, &format!("User: {user} | GM Group: 0 | State: 0")).await;
+    hears(&mut master, "a@a.com").await;
+    hears(&mut master, "Last IP: 127.0.0.1").await;
+    hears(&mut master, "logged in 1 times").await;
+    hears(&mut master, &format!("{name} | Novice | Level: 1/1 | Online")).await;
+
+    // Only who knows the old address may change it.
+    let email = async |id: u32| game.db.account_info(id).await.unwrap().unwrap().email;
+    let own = master.login.account_id;
+    master.say("@email b@b.com new@example.com").await.unwrap();
+    hears(&mut master, "Information sent").await;
+    master.say("@email a@a.com new@example.com").await.unwrap();
+    hears(&mut master, "Information sent").await;
+    master.say("@email a@a.com other@example.com").await.unwrap();
+    hears(&mut master, "Information sent").await;
+    // Orders are done one after the other.
+    master.say("@accinfo Nobody%").await.unwrap();
+    hears(&mut master, "No matches").await;
+    assert_eq!(email(own).await, "new@example.com");
+
+    // One character is banned; the account may still log in.
+    master.say(&format!("@charban +1h {name}")).await.unwrap();
+    other.connection.closed().await.unwrap();
+    let ticket = loop {
+        // Free once the character is saved.
+        match login(game.address, &user, PASSWORD).await.unwrap() {
+            Ok(ticket) => break ticket,
+            Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+        }
+    };
+    let mut c = enter_characters(&ticket).await.unwrap();
+    assert_eq!(character_count(&mut c).await.unwrap(), 1);
+    let banned = c.expect(&[0x020d]).await.unwrap();
+    assert_eq!((banned.len(), &banned[4..8]), (28, &other.char_id.to_le_bytes()[..]));
+    c.send(&Writer::fixed(0x0066).u8(0).finish()).await.unwrap();
+    c.expect(&[0x006c]).await.unwrap();
+    drop(c);
+    master.say(&format!("@charunban {name}")).await.unwrap();
+    hears(&mut master, "Sending request").await;
+    let mut other = game.rejoin(1).await;
+
+    // The whole account, for some time and for good.
+    for (ban, free) in [("@ban +1h", "@unban"), ("@block", "@unblock")] {
+        master.say(&format!("{ban} {name}")).await.unwrap();
+        other.connection.closed().await.unwrap();
+        hears(&mut master, "has been asked to").await;
+        assert_eq!(id_of(&login(game.address, &user, PASSWORD).await.unwrap().unwrap_err()), 0x083e, "{ban}");
+        master.say(&format!("{free} {name}")).await.unwrap();
+        hears(&mut master, "has been asked to").await;
+        other = game.rejoin(1).await;
+    }
+    master.say("@block Nobody").await.unwrap();
+    hears(&mut master, "doesn't exist").await;
+    game.server.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sex_change_is_kept() {
+    let game = game(1).await;
+    game.db.set_group(&game.user(0), 99).await.unwrap();
+    let mut player = game.join(0).await;
+    let id = player.login.account_id;
+    let state = async || {
+        let c = game.db.characters(id).await.unwrap().remove(0).character;
+        (game.db.is_male(id).await.unwrap(), c.male, c.job)
+    };
+    // A bard becomes a dancer, first the character alone, then all of the account.
+    for (command, expected) in [
+        ("@job 19", (true, true, 19)),
+        ("@changecharsex", (true, false, 20)),
+        ("@changesex", (false, false, 20)),
+        ("@changesex", (true, true, 19)),
+    ] {
+        player.say(command).await.unwrap();
+        if command.starts_with("@job") {
+            hears(&mut player, "job").await;
+            continue;
+        }
+        player.connection.closed().await.unwrap();
+        player = game.rejoin(0).await;
+        assert_eq!(state().await, expected, "{command}");
     }
     game.server.stop().await.unwrap();
 }

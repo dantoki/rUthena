@@ -7,7 +7,7 @@ use std::time::Instant;
 use chrono::{Datelike, Local, Timelike};
 use rand::RngExt;
 
-use crate::value::{Symbol, Value, VarRef, parse_int};
+use crate::value::{Scope, Symbol, Value, VarRef, parse_int};
 use crate::vm::{Args, Flow, Host, Thread};
 
 macro_rules! builtins {
@@ -82,14 +82,14 @@ fn run<H: Host>(kind: Kind, t: &mut Thread, h: &mut H, args: Args) -> Result<Flo
         set => {
             let var = args.var(0)?;
             let value = args.raw(1).cloned().ok_or("a value is missing")?;
-            t.write(h, var, value)?;
+            write_for(t, h, &args, var, value)?;
             Value::Ref(var)
         }
         getd | setd => {
             let name = t.text(h, &args, 0)?;
             let var = dynamic(t, &name)?;
             if let Some(value) = args.raw(1).filter(|_| matches!(kind, setd)).cloned() {
-                t.write(h, var, value)?;
+                write_for(t, h, &args, var, value)?;
             }
             Value::Ref(var)
         }
@@ -326,10 +326,9 @@ fn run<H: Host>(kind: Kind, t: &mut Thread, h: &mut H, args: Args) -> Result<Flo
         atoi => Value::Int(parse_int(&t.text(h, &args, 0)?)),
         axtoi | strtol => {
             let text = t.text(h, &args, 0)?;
-            let base = if matches!(kind, axtoi) { 16 } else { t.int(h, &args, 1)?.clamp(2, 36) as u32 };
-            let digits = text.trim_start_matches("0x");
-            let end = digits.find(|c: char| !c.is_digit(base)).unwrap_or(digits.len());
-            Value::Int(i64::from_str_radix(&digits[..end], base).unwrap_or(0))
+            let base = if matches!(kind, axtoi) { 16 } else { t.int(h, &args, 1)?.clamp(0, 36) as u32 };
+            let value = crate::value::parse_based(&text, base);
+            Value::Int(if matches!(kind, axtoi) { value.min(i32::MAX.into()) } else { value })
         }
         swap => {
             let (a, b) = (args.var(0)?, args.var(1)?);
@@ -379,6 +378,17 @@ fn run<H: Host>(kind: Kind, t: &mut Thread, h: &mut H, args: Args) -> Result<Flo
 }
 
 /// `getd("$array[3]")`: a variable whose name was put together by the script.
+/// `set` and `setd`, whose third argument is the character it is about.
+fn write_for<H: Host>(t: &mut Thread, h: &mut H, args: &Args, var: VarRef, value: Value) -> Result<(), String> {
+    let of_player = matches!(var.scope, Scope::Character | Scope::CharacterTemp | Scope::Account | Scope::Param);
+    if args.raw(2).is_none() || !of_player {
+        return t.write(h, var, value);
+    }
+    let (character, value) = (t.int(h, args, 2)?, t.value(h, &value)?);
+    let value = if var.text { Value::text(value.as_text()) } else { Value::Int(value.as_int()) };
+    h.set_of(character, var, value)
+}
+
 fn dynamic(t: &Thread, text: &str) -> Result<VarRef, String> {
     let (name, index) = match text.split_once('[') {
         Some((name, rest)) => (name, parse_int(rest)),

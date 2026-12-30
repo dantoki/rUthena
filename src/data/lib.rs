@@ -1,5 +1,5 @@
-//! Game tables: items, monsters, jobs, experience. Read once at start from
-//! rAthena's files and never changed afterwards.
+//! Game tables: items, monsters, jobs, experience. Read from rAthena's files
+//! and never changed afterwards; a reload makes new ones.
 
 pub mod items;
 pub mod jobs;
@@ -10,6 +10,7 @@ pub mod yaml;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, ensure};
 use rusthena_script::Names;
@@ -63,8 +64,8 @@ impl Source {
     }
 
     pub fn path(&self, file: &str) -> PathBuf {
-        // Rules a plugin brings; tables of plugins are added to ours instead.
-        if file.starts_with("rules/")
+        // Rules and settings a plugin brings; tables of plugins are added to ours instead.
+        if ["rules/", "conf/battle/"].iter().any(|folder| file.starts_with(folder))
             && let Some(theirs) = self.extras.iter().rev().map(|e| e.folder.join(file)).find(|p| p.is_file())
         {
             return theirs;
@@ -204,15 +205,17 @@ fn read_text(path: &Path) -> anyhow::Result<String> {
     Ok(String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
 }
 
-/// Everything the world needs, shared by all map workers.
+/// Everything the world needs, shared by all map workers. A reload replaces
+/// some of the parts and keeps the others.
+#[derive(Clone)]
 pub struct GameData {
     pub ruleset: Ruleset,
-    pub names: Names,
-    pub items: Items,
-    pub mobs: Mobs,
-    pub jobs: Jobs,
-    pub npcs: Npcs,
-    pub quests: Quests,
+    pub names: Arc<Names>,
+    pub items: Arc<Items>,
+    pub mobs: Arc<Mobs>,
+    pub jobs: Arc<Jobs>,
+    pub npcs: Arc<Npcs>,
+    pub quests: Arc<Quests>,
 }
 
 impl GameData {
@@ -232,19 +235,42 @@ impl GameData {
             ))
         })?;
         let quests = Quests::load(source, &mobs)?;
-        Ok(Self { ruleset: source.ruleset, names, items, mobs, jobs, npcs, quests })
+        Ok(Self {
+            ruleset: source.ruleset,
+            names: names.into(),
+            items: items.into(),
+            mobs: mobs.into(),
+            jobs: jobs.into(),
+            npcs: npcs.into(),
+            quests: quests.into(),
+        })
+    }
+
+    /// Others that share these tables keep what they have.
+    pub fn change_item(&mut self, id: u32, change: impl FnOnce(&mut Item)) {
+        if let Some(mut item) = self.items.get(id).map(|item| Item::clone(item)) {
+            change(&mut item);
+            Arc::make_mut(&mut self.items).add(item);
+        }
+    }
+
+    pub fn change_mob(&mut self, id: u32, change: impl FnOnce(&mut Mob)) {
+        if let Some(mut mob) = self.mobs.get(id).map(|mob| Mob::clone(mob)) {
+            change(&mut mob);
+            Arc::make_mut(&mut self.mobs).add(mob);
+        }
     }
 
     /// No monsters, items or NPCs, for tests of single parts.
     pub fn empty(ruleset: Ruleset) -> Self {
         Self {
             ruleset,
-            names: Names::default(),
-            items: Items::default(),
-            mobs: Mobs::default(),
-            jobs: Jobs::default(),
-            npcs: Npcs::default(),
-            quests: Quests::default(),
+            names: Arc::default(),
+            items: Arc::default(),
+            mobs: Arc::default(),
+            jobs: Arc::default(),
+            npcs: Arc::default(),
+            quests: Arc::default(),
         }
     }
 

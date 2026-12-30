@@ -1,0 +1,508 @@
+clearitem; getitem2 1201,1,1,7,0,4001,0,0,0; getitem 1201,1; delitem 1201,1; getinventorylist; dispbottom "= " + @inventorylist_refine[0] + " " + @inventorylist_count; ## 7 1
+delitem2 1201,1,1,7,0,4001,0,0,0; dispbottom "= " + countitem("Knife"); ## 0
+getitem "Red_Potion",3; dispbottom "= " + countitem(501); ## 3
+delitem "Red_Potion",2; dispbottom "= " + countitem("Red_Potion"); ## 1
+= countitem(501,getcharid(3)) ## 1
+setarray .@i, 501, 1201; setarray .@n, 10, 1; dispbottom "= " + checkweight(501,10) + checkweight2(.@i,.@n); ## 11
+= getitemname(501) + getitemslots(1201) + getiteminfo(501, ITEMINFO_TYPE) ## Red Potion30
+jobchange Job_Novice_High; dispbottom "= " + Class + " " + Upper; ## 4001 1
+jobchange Job_Lord_Knight; BaseLevel = 99; resetstatus; dispbottom "= " + (StatusPoint > 1000) + readparam(bStr); ## 11
+BaseLevel = 200; jobchange Job_Dragon_Knight; dispbottom "= " + readparam(TraitPoint); ## 7
+BaseLevel = 210; dispbottom "= " + (readparam(TraitPoint) > 0); ## 1
+statusup2 bStr, 9; dispbottom "= " + readparam(bStr); ## 10
+StatusPoint = 100; statusup bVit; dispbottom "= " + readparam(bVit); ## 2
+clearitem; getitem 1201,1; equip 1201; dispbottom "= " + getequipid(EQI_HAND_R) + " " + getequipname(EQI_HAND_R) + " " + getequipisequiped(EQI_HAND_R); ## 1201 Knife 1
+= getequiprefinerycnt(EQI_HAND_R) + " " + getequipweaponlv(EQI_HAND_R) + " " + getequipisenableref(EQI_HAND_R) ## 0 1 1
+= getequipcardcnt(EQI_HAND_R) + " " + getequipcardid(EQI_HAND_R,0) + " " + isequipped(1201) + isequippedcnt(1201) ## 0 0 11
+delequip EQI_HAND_R; dispbottom "= " + countitem(1201); ## 0
+getitem 1201,1; equip 1201; nude; dispbottom "= " + isequipped(1201) + countitem(1201); ## 01
+= getmapxy(.@m$,.@x,.@y,BL_PC) + .@m$ ## 0prontera
+savepoint "geffen",120,60; dispbottom "= " + getsavepoint(0) + getsavepoint(1); ## geffen120
+save "prontera",156,191; dispbottom "= " + getsavepoint(0) + getsavepoint(1); ## prontera156
+BaseLevel = 50; BaseExp = 0; getexp 1000,0; dispbottom "= " + (BaseExp > 0); ## 1
+Zeny = 500; Zeny -= 200; dispbottom "= " + Zeny; ## 300
+summon "Pal",1002,1000; dispbottom "= " + mobcount("this","all"); ## 1
+clearitem; jobchange Job_Novice; dispbottom "= " + Class; ## 0
+= party_create("Smoke", getcharid(0))
+= getpartyname(getcharid(1))
+= party_addmember(getcharid(1), 1002)
+= getpartymember(getcharid(1), 1)
+= getpartyleader(getcharid(1), 1)
+= is_party_leader()
+= party_changeoption(getcharid(1), 0, 1)
+= party_changeleader(getcharid(1), 1001)
+= party_delmember(1002)
+= getguildname(1)
+= getguildmaster(1)
+= getguildmasterid(1)
+= getguildinfo(1, GUILDINFO_NAME)
+= getguildmember(1)
+= getguildalliance(1, 2)
+= is_guild_leader()
+= guild_has_permission(GUILD_PERM_INVITE)
+guildgetexp 100;
+requestguildinfo 1;
+guildskill "GD_APPROVAL", 1;
+= getgdskilllv(1, "GD_APPROVAL")
+
+getitem 501, 20;
+getitem 1201, 1;
+getitem 4001, 1;
+getitem 512, 10;
+rentitem 2301, 60;
+rentitem2 2301, 60, 1, 0, 0, 0, 0, 0, 0;
+getnameditem 1202, "Player1";
+getgroupitem IG_BLUEBOX;
+= getrandgroupitem(IG_BLUEBOX)
+groupranditem IG_BLUEBOX;
+getitembound 503, 1, Bound_Account;
+getitembound2 1201, 1, 1, 0, 0, 0, 0, 0, 0, Bound_Char;
+setarray .@oi[0], RDMOPT_VAR_MAXHPAMOUNT; setarray .@ov[0], 5; setarray .@op[0], 0; getitem3 1201, 1, 1, 0, 0, 0, 0, 0, 0, .@oi, .@ov, .@op;
+setarray .@oi[0], RDMOPT_VAR_MAXHPAMOUNT; setarray .@ov[0], 5; setarray .@op[0], 0; getitembound3 1201, 1, 1, 0, 0, 0, 0, 0, 0, Bound_Char, .@oi, .@ov, .@op;
+setarray .@oi[0], RDMOPT_VAR_MAXHPAMOUNT; setarray .@ov[0], 5; setarray .@op[0], 0; rentitem3 1201, 60, 1, 0, 0, 0, 0, 0, 0, .@oi, .@ov, .@op;
+setarray .@oi[0], RDMOPT_VAR_MAXHPAMOUNT; setarray .@ov[0], 5; setarray .@op[0], 0; makeitem3 1201, 1, "prontera", 156, 190, 1, 0, 0, 0, 0, 0, 0, .@oi, .@ov, .@op;
+setarray .@oi[0], RDMOPT_VAR_MAXHPAMOUNT; setarray .@ov[0], 5; setarray .@op[0], 0; set .@r, countitem3(1201, 1, 0, 0, 0, 0, 0, 0, .@oi, .@ov, .@op); dispbottom "= " + .@r;
+setarray .@oi[0], RDMOPT_VAR_MAXHPAMOUNT; setarray .@ov[0], 5; setarray .@op[0], 0; delitem3 1201, 1, 1, 0, 0, 0, 0, 0, 0, .@oi, .@ov, .@op;
+setarray .@oi[0], RDMOPT_VAR_MAXHPAMOUNT; setarray .@ov[0], 5; setarray .@op[0], 0; getitem4 1201, 1, 1, 0, 0, 1, 0, 0, 0, 0, .@oi, .@ov, .@op;
+setarray .@oi[0], RDMOPT_VAR_MAXHPAMOUNT; setarray .@ov[0], 5; setarray .@op[0], 0; getitembound4 1201, 1, 1, 0, 0, 1, 0, 0, 0, 0, Bound_Char, .@oi, .@ov, .@op;
+setarray .@oi[0], RDMOPT_VAR_MAXHPAMOUNT; setarray .@ov[0], 5; setarray .@op[0], 0; rentitem4 1201, 60, 1, 0, 0, 1, 0, 0, 0, 0, .@oi, .@ov, .@op;
+setarray .@oi[0], RDMOPT_VAR_MAXHPAMOUNT; setarray .@ov[0], 5; setarray .@op[0], 0; makeitem4 1201, 1, "prontera", 156, 190, 1, 0, 0, 1, 0, 0, 0, 0, .@oi, .@ov, .@op;
+setarray .@oi[0], RDMOPT_VAR_MAXHPAMOUNT; setarray .@ov[0], 5; setarray .@op[0], 0; set .@r, countitem4(1201, 1, 0, 0, 1, 0, 0, 0, 0, .@oi, .@ov, .@op); dispbottom "= " + .@r;
+setarray .@oi[0], RDMOPT_VAR_MAXHPAMOUNT; setarray .@ov[0], 5; setarray .@op[0], 0; delitem4 1201, 1, 1, 0, 0, 1, 0, 0, 0, 0, .@oi, .@ov, .@op;
+makeitem2 1201, 1, "prontera", 156, 190, 1, 0, 0, 0, 0, 0, 0;
+= countitem2(1201, 1, 0, 0, 0, 0, 0, 0)
+delitem2 1201, 1, 1, 0, 0, 0, 0, 0, 0;
+delitemidx 0, 1;
+= rentalcountitem(2301)
+= rentalcountitem2(2301, 1, 0, 0, 0, 0, 0, 0)
+= countbound(Bound_Account)
+disable_items;
+enable_items;
+healap 5;
+= getareadropitem("prontera", 150, 185, 160, 195, 1201)
+= cardscnt(4001)
+= getrefine()
+equip 1201;
+= getequipuniqueid(EQI_HAND_R)
+= getequiparmorlv(EQI_ARMOR)
+= getequippercentrefinery(EQI_HAND_R)
+successrefitem EQI_HAND_R;
+downrefitem EQI_HAND_R;
+= getequiptradability(EQI_HAND_R)
+= getequiprefinecost(EQI_HAND_R, REFINE_COST_NORMAL, REFINE_ZENY_COST)
+= getequiprandomoption(0, ROA_ID, EQI_HAND_R)
+setrandomoption 0, RDMOPT_VAR_MAXHPAMOUNT, 5, 0, EQI_HAND_R;
+= getenchantgrade()
+= getitempos()
+= getrandomoptinfo(ROA_ID)
+breakequip EQI_HAND_R;
+= getbrokenid(1)
+repair 1;
+repairall;
+failedrefitem EQI_HAND_R;
+getitem 1201, 1; autoequip 1201, 1; unequip EQI_HAND_R;
+= checkequipedcard(4001)
+successremovecards EQI_HAND_L;
+failedremovecards EQI_HAND_L, 0;
+identifyall 1;
+mergeitem;
+mergeitem2 501;
+clearitem;
+openstorage;
+kick 3;
+guildopenstorage;
+openstorage2 1, STOR_MODE_ALL;
+= storagecountitem(501)
+storagedelitem 501, 1;
+= storagecountitem2(1201, 1, 0, 0, 0, 0, 0, 0)
+storagedelitem2 1201, 1, 1, 0, 0, 0, 0, 0, 0;
+= guildstoragecountitem(501)
+guildstoragedelitem 501, 1;
+= guildstoragecountitem2(1201, 1, 0, 0, 0, 0, 0, 0)
+guildstoragedelitem2 1201, 1, 1, 0, 0, 0, 0, 0, 0;
+setcart 1;
+= checkcart()
+= cartcountitem(501)
+cartdelitem 501, 1;
+= cartcountitem2(1201, 1, 0, 0, 0, 0, 0, 0)
+cartdelitem2 1201, 1, 1, 0, 0, 0, 0, 0, 0;
+setcart 0;
+setfalcon 1;
+= checkfalcon()
+setfalcon 0;
+setriding 1;
+= checkriding()
+setriding 0;
+= checkwug()
+setmadogear 0;
+= checkmadogear()
+setdragon 0;
+= checkdragon()
+setmounting;
+= ismounting()
+setoption Option_Wedding, 1;
+= checkoption(Option_Wedding)
+setoption Option_Wedding, 0;
+= checkoption1(Opt1_Stone)
+= checkoption2(Opt2_Poison)
+traitstatusup bPow;
+traitstatusup2 bPow, 1;
+= needed_status_point(bStr, 1)
+= needed_trait_point(bPow, 1)
+bonus bStr, 5;
+bonus2 bAddRace, RC_Undead, 5;
+bonus3 bAutoSpell, "MG_FIREBOLT", 1, 10;
+bonus4 bAutoSpell, "MG_FIREBOLT", 1, 10, 0;
+bonus5 bAutoSpell, "MG_FIREBOLT", 1, 10, BF_WEAPON, 0;
+recalculatestat;
+bonus_script "{ bonus bStr, 5; }", 60;
+bonus_script_clear 1;
+skill "AL_HEAL", 3;
+= getskilllv("AL_HEAL")
+addtoskill "AL_BLESSING", 1;
+= getskilllist()
+plagiarizeskill "MG_FIREBOLT", 1;
+plagiarizeskillreset 1;
+itemskill "AL_BLESSING", 1;
+= basicskillcheck()
+= skillpointcount()
+resetskill;
+resetfeel;
+resethate;
+produce 1;
+cooking 1;
+makerune 1;
+= getmobdrops(1002)
+cmdothernpc "Hostess", "x";
+addtimer 60000, "Runner::OnTimerX"; addtimercount 100, "Runner::OnTimerX";
+= getmapguildusers("prontera", 1)
+= getunits(BL_PC)
+= getmapunits(BL_PC, "prontera")
+= getareaunits(BL_PC, "prontera", 150, 185, 160, 195)
+sc_start SC_BLESSING, 10000, 5;
+= getstatus(SC_BLESSING, 1)
+sc_start2 SC_INCREASEAGI, 10000, 5, 0;
+sc_start4 SC_ENDURE, 10000, 5, 0, 0, 0;
+sc_end SC_BLESSING;
+sc_end_class;
+= getscrate(SC_STUN, 5000)
+makepet 1002;
+pet 1002;
+bpet;
+catchpet 1002;
+birthpet;
+= getpetinfo(PETINFO_ID)
+petskillbonus bStr, 5, 10, 50;
+petrecovery SC_POISON, 60;
+petloot 10;
+petskillattack "MG_FIREBOLT", 1, 5, 5;
+petskillattack2 "MG_FIREBOLT", 100, 1, 5, 5;
+petskillsupport "AL_HEAL", 1, 60, 50, 50;
+= gethominfo(HOMINFO_ID)
+addhomintimacy 5;
+morphembryo;
+homevolution;
+hommutate;
+homshuffle;
+= checkhomcall()
+mercenary_create 6017, 1800000;
+= getmercinfo(MERCINFO_ID)
+mercenary_heal 10, 10;
+mercenary_sc_start SC_BLESSING, 10000, 1;
+= mercenary_get_calls(ARCH_MERC_GUILD)
+= mercenary_get_faith(ARCH_MERC_GUILD)
+mercenary_set_calls ARCH_MERC_GUILD, 1;
+mercenary_set_faith ARCH_MERC_GUILD, 1;
+mercenary_delete;
+= geteleminfo(ELEMINFO_ID)
+changebase 4001;
+changebase 0;
+waitingroom "Hall", 5, "Runner::OnTimerX", 5;
+= getwaitingroomstate(1)
+getwaitingroomusers;
+waitingroomkick "Runner", "Player2";
+kickwaitingroomall;
+disablewaitingroomevent;
+enablewaitingroomevent;
+enablearena;
+disablearena;
+warpwaitingpc "prontera", 156, 191;
+delwaitingroom;
+waitingroom2bg "prontera", 150, 150;
+waitingroom2bg_single 1;
+addrid 0;
+setmapflagnosave "gef_fild10", "prontera", 156, 191;
+pvpon "gef_fild10";
+pvpoff "gef_fild10";
+gvgon "gef_fild10";
+gvgoff "gef_fild10";
+gvgon3 "gef_fild10";
+gvgoff3 "gef_fild10";
+maprespawnguildid "gef_fild10", 1, 7;
+agitstart;
+= agitcheck()
+agitend;
+agitstart2;
+= agitcheck2()
+agitend2;
+agitstart3;
+= agitcheck3()
+agitend3;
+= getcastlename("aldeg_cas01")
+= getcastledata("aldeg_cas01", CD_GUILD_ID)
+setcastledata "aldeg_cas01", CD_CURRENT_ECONOMY, 5;
+guardian "prontera", 150, 180, "Guard", 1285;
+= guardianinfo("aldeg_cas01", 0, 0)
+marriage "Player2";
+wedding;
+= getpartnerid()
+= ispartneron()
+warppartner "prontera", 156, 191;
+adopt "Player1", "Player2";
+= getchildid()
+= getmotherid()
+= getfatherid()
+divorce;
+monster "prontera", 156, 188, "Smoky", 1002, 1; classchange 1113, "Smoky", 1;
+misceffect 1;
+playBGM "01";
+playBGMall "01", "prontera";
+skilleffect "AL_BLESSING", 1;
+npcskilleffect "AL_BLESSING", 1, 150, 150;
+removespecialeffect EF_ANGELUS;
+specialeffect2 EF_ANGELUS; removespecialeffect2 EF_ANGELUS;
+chatmes "hello there";
+globalmes "a global word";
+npcspeed 150;
+npcwalkto 157, 189;
+npcstop;
+= mapid2name(1)
+= mapname2id("prontera")
+logmes "a line";
+night;
+= isnight()
+= isday()
+= preg_match("a(b+)", "xabby")
+setiteminfo 501, ITEMINFO_BUY, 60;
+setitemscript 501, "{ itemheal 1, 0; }", 0;
+= md5("hello")
+npcshopitem "own_shop", 501, 10;
+npcshopadditem "own_shop", 502, 20;
+npcshopdelitem "own_shop", 502;
+npcshopupdate "own_shop", 501, 15;
+npcshopattach "own_shop";
+setbattleflag "base_exp_rate", 100;
+= getbattleflag("max_lv")
+= getbattleflag("item_check")
+disguise 1002;
+undisguise;
+= getrandmobid(MOBG_BRANCH_OF_DEAD_TREE)
+addmonsterdrop 1002, 501, 100;
+delmonsterdrop 1002, 501;
+= query_sql("SELECT 1", .@x)
+= query_logsql("SELECT 1", .@x)
+= escape_sql("it's")
+= preg_match("^x(a)(b)?", "xa")
+pcfollow 1, 2;
+pcstopfollow 1;
+pcblockmove 1, 1; pcblockmove 1, 0;
+unitblockmove 1, 1; unitblockmove 1, 0;
+pcblockskill 1, 1; pcblockskill 1, 0;
+unitblockskill 1, 1; unitblockskill 1, 0;
+= getunittype(1)
+= getunitname(1)
+.@u = monster("prontera", 158, 188, "Mover", 1002, 1); setunitname $@mobid[0], "Moved";
+setunittitle 1, "Sir";
+= getunittitle(1)
+unitwalk 1, 156, 192;
+unitwalkto 1, 2;
+unitwarp 1, "this", 156, 191;
+unitattack 1, "Player2";
+unitstopattack 1;
+unitstopwalk 1;
+unitskilluseid 1, "AL_HEAL", 1;
+unitskillusepos 1, "AL_PNEUMA", 1, 156, 191;
+awake "Runner";
+warpportal 150, 188, "prontera", 156, 191;
+= checkvending()
+= checkchatting()
+= checkidle()
+= checkidlehom()
+= checkidlemer()
+openmail;
+openauction;
+setcell "prontera", 140, 180, 141, 181, cell_basilica, 1; setcell "prontera", 140, 180, 141, 181, cell_basilica, 0;
+setwall "prontera", 140, 180, 3, 2, 1, "wall";
+= checkwall("wall")
+delwall "wall";
+= searchitem(.@found[0], "Red Potion")
+readbook 11000, 1;
+setfont 1;
+areamobuseskill "prontera", 156, 188, 5, 1002, "NPC_EMOTION", 1, 0, 4, 1;
+progressbar_npc "0xffff00", 0;
+buyingstore 5;
+searchstores 5, 0;
+showdigit 10;
+= bg_create("prontera", 150, 150)
+bg_join 1;
+bg_team_setxy 1, 150, 150;
+= bg_get_data(1, 0)
+bg_monster 1, "prontera", 150, 180, "BgMob", 1002;
+bg_monster_set_team 101, 1;
+= bg_getareausers(1, "prontera", 150, 185, 160, 195)
+bg_updatescore "prontera", 1, 2;
+bg_warp 1, "prontera", 156, 191;
+bg_desert;
+bg_leave;
+bg_destroy 1;
+bg_reserve "bat_a01";
+bg_unbook "bat_a01";
+= bg_info("Tierra Gorge", BG_INFO_ID)
+areapercentheal "prontera", 150, 185, 160, 195, 100, 100;
+= instance_create("Endless Tower")
+= instance_id(IM_PARTY)
+= instance_mapname("1@tower")
+= instance_check_party(getcharid(1), 1)
+= instance_check_guild(getcharid(2), 1)
+= instance_check_clan(1, 1)
+= instance_info("Endless Tower", IIT_ID)
+= instance_live_info(ILI_NAME)
+instance_list "1@tower";
+= instance_enter("Endless Tower")
+instance_warpall "1@tower", 50, 50;
+instance_destroy;
+= getcharip()
+= is_function("F_InsertPlural")
+= get_revision()
+= get_githash()
+cleanmap "prontera";
+cleanarea "prontera", 150, 185, 160, 195;
+npcskill "AL_HEAL", 5, 50, 50;
+sit;
+stand;
+bindatcmd "smoke", "Runner::OnTimerX";
+= unbindatcmd("smoke")
+questinfo QTYPE_QUEST;
+showevent QTYPE_QUEST, 0;
+questinfo_refresh;
+= clan_join(1)
+= clan_leave()
+transform 1002, 5000;
+active_transform 1002, 5000;
+= vip_status(VIP_STATUS_ACTIVE)
+vip_time 1;
+addspiritball 3, 60000;
+= countspiritball()
+delspiritball 3;
+= getattachedrid()
+= getvar(#CASHPOINTS, getcharid(0))
+showscript "words";
+ignoretimeout 1;
+opendressroom;
+navigateto "prontera", 100, 100;
+getexp2 10, 10;
+hateffect HAT_EF_BLOSSOM_FLUTTERING, true;
+= has_hateffect(HAT_EF_BLOSSOM_FLUTTERING)
+hateffect HAT_EF_BLOSSOM_FLUTTERING, false;
+= channel_create("#smoke", "smoke")
+= channel_join("#smoke")
+= channel_setopt("#smoke", CHAN_OPT_ANNOUNCE_SELF, 1)
+= channel_getopt("#smoke", CHAN_OPT_ANNOUNCE_SELF)
+= channel_setcolor("#smoke", 0xFF0000)
+= channel_setpass("#smoke", "secret")
+= channel_setgroup("#smoke", 0)
+= channel_chat("#smoke", "hi all")
+= channel_ban("#smoke", 1002)
+= channel_unban("#smoke", 1002)
+= channel_kick("#smoke", 1002)
+= channel_delete("#smoke")
+= achievementadd(200000)
+= achievementinfo(200000, ACHIEVEINFO_LEVEL)
+= achievementexists(200000)
+= achievementupdate(200000, ACHIEVEINFO_COUNT1, 1)
+= achievementcomplete(200000)
+= achievementremove(200000)
+refineui;
+= round(7, 5)
+= ceil(7, 5)
+= floor(7, 5)
+mail 1, "Runner", "Title", "Body", 10;
+open_roulette;
+camerainfo 1, 1, 1;
+= convertpcinfo("Player1", CPC_CHAR)
+mob_setidleevent $@mobid[0], "Runner::OnTimerX";
+openstylist;
+naviregisterwarp "Way", "prontera", 156, 191;
+navihide;
+laphine_synthesis;
+laphine_upgrade;
+randomoptgroup 1;
+open_quest_ui;
+openbank;
+enchantgradeui;
+reputationui;
+= set_reputation_points(1, 5)
+= add_reputation_points(1, 5)
+= get_reputation_points(1)
+item_reform 100001;
+item_enchant 1;
+= itemlink(501)
+addfame 5;
+= getfame()
+= getfamerank()
+macro_detector;
+autoloot 50;
+= has_autoloot()
+opentips 1;
+specialpopup 1;
+setdialogalign DIALOG_ALIGN_CENTER;
+setdialogsize 100, 100;
+setdialogpos 10, 10;
+setdialogpospercent 10, 10;
+mesemotion ET_SMILE;
+meshyperlink "words", "https://example.com/";
+= permission_check(PERM_TRADE)
+permission_add PERM_TRADE;
+permission_remove PERM_TRADE;
+= getmonsterinfo(1002, MOB_NAME)
+= getmonsterinfo(1002, MOB_LV)
+= jobname(Job_Knight)
+= eaclass(Job_Knight)
+= roclass(eaclass(Job_Knight))
+= getgmlevel()
+= getgroupid()
+= jobcanentermap("prontera")
+setlook LOOK_HAIR, 5;
+= getlook(LOOK_HAIR)
+changelook LOOK_HAIR, 6;
+= getlook(LOOK_ROBE)
+recovery 0;
+recovery 4;
+.@u = monster("prontera", 158, 188, "Data", 1002, 1); setunitdata $@mobid[0], UMOB_LEVEL, 50; getunitdata $@mobid[0], .@d; dispbottom "= " + .@d[UMOB_LEVEL]; unitkill $@mobid[0];
+warpparty "prontera", 156, 191, getcharid(1);
+warpguild "prontera", 156, 191, 1;
+party_destroy getcharid(1);
+defpattern 1, "hello (.*)", "OnTimerX";
+activatepset 1;
+deactivatepset 1;
+deletepset 1;
+attachnpctimer;
+initnpctimer 1;
+stopnpctimer;
+detachnpctimer;
+setr .@x, 5; dispbottom "= " + .@x;
+jump_zero 1, OnTimerX;
+setitemscript 2303, "{ autobonus \"{ bonus bStr, 5; }\", 10, 1000; autobonus2 \"{ bonus bStr, 5; }\", 10, 1000; autobonus3 \"{ bonus bStr, 5; }\", 10, 1000, \"MG_FIREBOLT\"; }"; getitem 2303, 1; equip 2303; recalculatestat;
+guildopenstorage_log;
+channel_create "#smoke2", "smoke"; dispbottom "= " + channel_setgroup2("#smoke2", .@groups);
+= rentalcountitem3(1201, 1, 0, 0, 0, 0, 0, 0, .@oi, .@ov, .@op)
+= rentalcountitem4(1201, 1, 0, 0, 0, 0, 0, 0, 0, .@oi, .@ov, .@op)
+day;
+= clone("prontera", 158, 189, "Double", 1001)
+guildchangegm 1, "Player1";
+resetlvl 1;
+changesex;
+changecharsex;
+monster "this",-1,-1,"--ja--",1002,2,""; dispbottom "= " + (mobcount("this","") > 1) + mobcount("this","None::OnX"); ## 10
+set @far, 6, getcharid(0, "Player2"); dispbottom "= " + @far; ## 0
+setd "@near", 5, getcharid(0); dispbottom "= " + @near; ## 5

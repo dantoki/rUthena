@@ -3,9 +3,10 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rusthena_data::{GameData, Ruleset, Source};
+use rusthena_data::{Extra, GameData, Ruleset, Source};
 use rusthena_protocol::client::MapRequest;
 use rusthena_protocol::{Bytes, Pos};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
@@ -83,34 +84,47 @@ prontera,154,150,4	script	Herald	100,{
 }
 "#;
 
-struct Client {
-    link: ClientLink,
-    packets: Packets,
-    seen: Vec<Bytes>,
+pub(super) struct Client {
+    pub(super) link: ClientLink,
+    pub(super) packets: Packets,
+    pub(super) seen: Vec<Bytes>,
 }
 
-struct Server {
-    world: World,
-    events: UnboundedReceiver<WorldEvent>,
-    clients: BTreeMap<u32, Client>,
-    saved: HashMap<u32, Saved>,
-    connections: u64,
+pub(super) struct Server {
+    pub(super) world: World,
+    pub(super) events: UnboundedReceiver<WorldEvent>,
+    pub(super) clients: BTreeMap<u32, Client>,
+    pub(super) saved: HashMap<u32, Saved>,
+    pub(super) connections: u64,
+    /// What scripts asked the database: the map, a number, and the text.
+    pub(super) questions: Vec<(String, u32, String)>,
 }
 
-fn command(packet: &Bytes) -> u16 {
+pub(super) fn command(packet: &Bytes) -> u16 {
     u16::from_le_bytes([packet[0], packet[1]])
 }
 
-fn long(packet: &[u8], at: usize) -> u32 {
+pub(super) fn long(packet: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(packet[at..at + 4].try_into().unwrap())
 }
 
-fn holds(packet: &Bytes, text: &str) -> bool {
+pub(super) fn holds(packet: &Bytes, text: &str) -> bool {
     packet.windows(text.len()).any(|w| w == text.as_bytes())
 }
 
 impl Server {
-    fn new(ruleset: Ruleset) -> Self {
+    pub(super) fn new(ruleset: Ruleset) -> Self {
+        let modes = ["IM_CHAR", "IM_PARTY", "IM_GUILD", "IM_CLAN"];
+        Self::with(ruleset, &(modes.map(|m| KEEPER.replace("%MODE%", m)).concat() + OWN))
+    }
+
+    /// A world with these scripts besides all of rAthena's.
+    pub(super) fn with(ruleset: Ruleset, scripts: &str) -> Self {
+        Self::beside(ruleset, scripts, Vec::new())
+    }
+
+    /// One that also reads the files of these folders, but only on a reload.
+    pub(super) fn beside(ruleset: Ruleset, scripts: &str, folders: Vec<Extra>) -> Self {
         let upstream = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let source = Source::new(ruleset, &upstream);
         let (mut data, rules) = std::thread::scope(|s| {
@@ -122,34 +136,37 @@ impl Server {
         let skipped: Vec<_> =
             rules.program.skipped().filter(|(name, _)| own(name)).map(|(n, e)| format!("{n}: {e}")).collect();
         assert!(skipped.is_empty(), "{skipped:#?}");
-        let modes = ["IM_CHAR", "IM_PARTY", "IM_GUILD", "IM_CLAN"];
-        let scripts = modes.map(|m| KEEPER.replace("%MODE%", m)).concat() + OWN;
-        let (own, errors) = rusthena_script::file::parse("own", &scripts, &data.names);
+        let (own, errors) = rusthena_script::file::parse("own", scripts, &data.names);
         assert!(errors.is_empty(), "{errors:?}");
-        data.npcs.entries.extend(own);
+        let npcs = Arc::get_mut(&mut data.npcs).unwrap();
+        npcs.entries.extend(own);
         // The orcs of the field would kill those who wait there.
-        data.npcs.entries.retain(|e| !matches!(e, rusthena_script::file::Entry::Monster { .. }));
+        npcs.entries.retain(|e| !matches!(e, rusthena_script::file::Entry::Monster { .. }));
         let mut all = load_caches(&Source::new(ruleset, &upstream).map_caches()).unwrap();
         let cells = MAPS.iter().map(|n| ((*n).to_owned(), all.remove(*n).unwrap())).collect();
         let (to_events, events) = unbounded_channel();
-        let loader = Box::new(|| rusthena_plugins::PluginSet::load(Vec::new()));
+        let loader: crate::Loader = Box::new(|| rusthena_plugins::PluginSet::load(Vec::new()));
+        let folder = upstream.clone();
+        let origin: crate::Origin =
+            Box::new(move || Ok((Source::new(ruleset, &folder).with_extras(folders.clone()), Rates::default())));
+        let loader = (loader, origin);
         let world =
             World::start(cells, data, Some(rules), Rates::default(), Stored::default(), 2, loader, to_events).unwrap();
-        Self { world, events, clients: BTreeMap::new(), saved: HashMap::new(), connections: 0 }
+        Self { world, events, clients: BTreeMap::new(), saved: HashMap::new(), connections: 0, questions: Vec::new() }
     }
 
-    fn person(id: u32, map: &str, pos: Pos) -> Saved {
+    pub(super) fn person(id: u32, map: &str, pos: Pos) -> Saved {
         let mut saved = Realm::new_player(id, &[(EMPERIUM, 1)]);
         saved.character.base_level = 50;
         saved.character.map = map.into();
         saved.pos = pos;
         saved.home_map = TOWN.into();
         saved.home = Pos::new(156, 191);
-        saved.game_master = true;
+        saved.group = crate::pc::ADMIN;
         saved
     }
 
-    fn enter(&mut self, saved: Saved) {
+    pub(super) fn enter(&mut self, saved: Saved) {
         let id = saved.character.account_id;
         let (outbox, packets) = Outbox::new();
         self.connections += 1;
@@ -161,7 +178,7 @@ impl Server {
 
     /// Waits for the packet that names the next map, and loads it.
     #[track_caller]
-    fn arrives(&mut self, id: u32) -> String {
+    pub(super) fn arrives(&mut self, id: u32) -> String {
         let packet = self.wait_for(id, "a map", |p| command(p) == NEW_MAP);
         self.clients.get_mut(&id).unwrap().seen.clear();
         self.ask(id, MapRequest::Loaded);
@@ -170,28 +187,30 @@ impl Server {
         String::from_utf8_lossy(&packet[2..2 + end]).trim_end_matches(".gat").to_owned()
     }
 
-    fn ask(&self, id: u32, request: MapRequest) {
+    pub(super) fn ask(&self, id: u32, request: MapRequest) {
         self.world.handle().request(id, &self.clients[&id].link, request);
     }
 
-    fn send(&self, id: u32, packet: Packet) {
+    pub(super) fn send(&self, id: u32, packet: Packet) {
         self.ask(id, MapRequest::Other(packet.0));
     }
 
-    fn look(&mut self) {
+    pub(super) fn look(&mut self) {
         for client in self.clients.values_mut() {
             while let Some(packet) = client.packets.pop() {
                 client.seen.push(packet);
             }
         }
         while let Ok(event) = self.events.try_recv() {
-            if let WorldEvent::Left(left) = event {
-                self.saved.insert(left.saved.character.account_id, left.saved);
+            match event {
+                WorldEvent::Left(left) => drop(self.saved.insert(left.saved.character.account_id, left.saved)),
+                WorldEvent::Query { map, ticket, text } => self.questions.push((map, ticket, text)),
+                _ => {}
             }
         }
     }
 
-    fn story(&self, id: u32) -> String {
+    pub(super) fn story(&self, id: u32) -> String {
         let show = |p: &Bytes| {
             let text: String = p[2..].iter().filter(|b| (32..127).contains(*b)).map(|b| char::from(*b)).collect();
             format!("{:04x} {} {text}", command(p), p.len())
@@ -201,7 +220,7 @@ impl Server {
 
     /// Waits until this is true.
     #[track_caller]
-    fn until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
+    pub(super) fn until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
         let start = Instant::now();
         loop {
             self.look();
@@ -218,7 +237,7 @@ impl Server {
 
     /// Takes the first such packet that was not taken yet.
     #[track_caller]
-    fn wait_for(&mut self, id: u32, what: &str, wanted: impl Fn(&Bytes) -> bool) -> Bytes {
+    pub(super) fn wait_for(&mut self, id: u32, what: &str, wanted: impl Fn(&Bytes) -> bool) -> Bytes {
         let mut found = None;
         self.until(&format!("{what} for {id}"), |s| {
             let seen = &mut s.clients.get_mut(&id).unwrap().seen;
@@ -229,38 +248,38 @@ impl Server {
     }
 
     #[track_caller]
-    fn hears(&mut self, id: u32, text: &str) {
+    pub(super) fn hears(&mut self, id: u32, text: &str) {
         self.wait_for(id, text, |p| holds(p, text));
     }
 
     /// Forgets all that was seen so far.
-    fn forget(&mut self) {
+    pub(super) fn forget(&mut self) {
         self.look();
         self.clients.values_mut().for_each(|c| c.seen.clear());
     }
 
-    fn npc(&self, name: &str) -> u32 {
+    pub(super) fn npc(&self, name: &str) -> u32 {
         self.world.handle().game().npc_named(name).unwrap_or_else(|| panic!("no {name}")).id
     }
 
     /// The number of the copy of an NPC.
-    fn copy(&self, instance: u32, name: &str) -> u32 {
+    pub(super) fn copy(&self, instance: u32, name: &str) -> u32 {
         self.npc(&crate::dungeon::copy_name(instance, self.npc(name)))
     }
 
-    fn click(&mut self, id: u32, npc: u32) {
+    pub(super) fn click(&mut self, id: u32, npc: u32) {
         self.ask(id, MapRequest::Npc { id: npc });
     }
 
     /// Chooses from the next menu.
     #[track_caller]
-    fn choose(&mut self, id: u32, npc: u32, choice: u8) {
+    pub(super) fn choose(&mut self, id: u32, npc: u32, choice: u8) {
         self.wait_for(id, "a menu", |p| command(p) == 0x00b7);
         self.ask(id, MapRequest::NpcMenu { id: npc, choice });
     }
 
     #[track_caller]
-    fn warp(&mut self, id: u32, map: &str, x: u16, y: u16) -> String {
+    pub(super) fn warp(&mut self, id: u32, map: &str, x: u16, y: u16) -> String {
         self.forget();
         let name = format!("Player{id}");
         self.ask(id, MapRequest::Chat(format!("{name} : @warp {map} {x} {y}").into_bytes()));
@@ -268,7 +287,7 @@ impl Server {
     }
 
     /// Runs a label of an NPC.
-    fn event(&self, npc: &str, label: &str) {
+    pub(super) fn event(&self, npc: &str, label: &str) {
         let shared = self.world.handle();
         let npc = shared.game().npc_named(npc).unwrap();
         let label = npc.label(label).unwrap();
@@ -277,7 +296,7 @@ impl Server {
         shared.command(worker, Command::Order { map: npc.map.clone(), order });
     }
 
-    fn party(&mut self, leader: u32, member: u32) -> u32 {
+    pub(super) fn party(&mut self, leader: u32, member: u32) -> u32 {
         self.send(leader, Packet::new(0x00f9).text("Friends", 24));
         self.wait_for(leader, "a party", |p| command(p) == 0x00fa && p[2] == 0);
         self.send(leader, Packet::new(0x02c4).text(&format!("Player{member}"), 24));
@@ -291,11 +310,11 @@ impl Server {
         party
     }
 
-    fn instances(&self) -> Vec<u32> {
+    pub(super) fn instances(&self) -> Vec<u32> {
         self.world.handle().game().dungeons.all().iter().map(|d| d.id).collect()
     }
 
-    fn check(&self) {
+    pub(super) fn check(&self) {
         let problems = self.world.handle().game().problems();
         let bad: Vec<_> = problems.iter().filter(|(p, _)| is_ours(p)).collect();
         assert!(bad.is_empty(), "{bad:#?}");

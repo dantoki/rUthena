@@ -77,6 +77,11 @@ fn quoted(text: &str) -> (String, usize) {
             '\\' => match chars.next().map(|c| c.1) {
                 Some('n') => out.push('\n'),
                 Some('t') => out.push('\t'),
+                Some('r') => out.push('\r'),
+                Some('a') => out.push('\x07'),
+                Some('b') => out.push('\x08'),
+                Some('v') => out.push('\x0b'),
+                Some('f') => out.push('\x0c'),
                 Some('0') => out.push('\0'),
                 Some(other) => out.push(other),
                 None => break,

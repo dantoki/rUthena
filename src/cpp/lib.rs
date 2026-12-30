@@ -14,6 +14,7 @@ mod library;
 mod names;
 mod parse;
 mod program;
+mod scan;
 mod store;
 mod vm;
 

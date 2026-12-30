@@ -38,7 +38,7 @@ struct Known {
 
 /// Parts of accounts and items that Rusthena has no place for. Too many have them
 /// to name each owner.
-const NEVER: &str = "e-mail addresses, web logins, marks for favourite items and for the second set of equipment";
+const NEVER: &str = "web logins, marks for favourite items and for the second set of equipment";
 
 /// What was taken over, and what was not.
 #[derive(Default)]
@@ -116,7 +116,7 @@ pub async fn run(config: &Config, from: &str, online: bool) -> anyhow::Result<Re
          If it is not running, add --ignore-online"
     );
     let mut accounts = people::accounts(&mut source, now, &mut report).await?;
-    let mut heroes = people::heroes(&mut source, &mut accounts, &known, now, &mut report).await?;
+    let mut heroes = people::heroes(&mut source, &mut accounts, &known, &mut report).await?;
     let groups = Groups::read(&mut source).await?;
     let web = Web::read(&mut source).await?;
     let vars = groups::server_vars(&mut source, &mut report).await?;
@@ -312,11 +312,11 @@ fn other_name(name: &str, between: char, id: u32) -> String {
 const TAKEN: &str = "that differ from another name only in capital letters or accents, renamed";
 
 async fn write_accounts(db: &mut MySqlConnection, accounts: &mut [Account], report: &mut Report) -> anyhow::Result<()> {
-    let start = "INSERT INTO accounts (id, name, password_hash, male, blocked, banned_until, game_master, \
+    let start = "INSERT INTO accounts (id, name, password_hash, male, blocked, banned_until, group_id, email, \
                  birth_date, pin_hash, last_login_at) ";
     let values = |a: &Account, mut row: Separated<'_, MySql, &'static str>| {
         row.push_bind(a.id).push_bind(a.name.clone()).push_bind(a.password_hash.clone()).push_bind(a.male);
-        row.push_bind(a.blocked).push_bind(a.banned_until).push_bind(a.game_master);
+        row.push_bind(a.blocked).push_bind(a.banned_until).push_bind(a.group).push_bind(a.email.clone());
         row.push_bind(a.birth_date.clone()).push_bind(a.pin_hash.clone());
         row.push("FROM_UNIXTIME(NULLIF(").push_bind_unseparated(a.last_login).push_unseparated(", 0))");
     };
@@ -339,7 +339,7 @@ async fn write_accounts(db: &mut MySqlConnection, accounts: &mut [Account], repo
 /// saved like after a game.
 async fn write_names(db: &mut MySqlConnection, heroes: &mut [Hero], report: &mut Report) -> anyhow::Result<()> {
     let start = "INSERT INTO characters (id, account_id, slot, name, male, hp, max_hp, sp, max_sp, hair_style, \
-                 hair_color, map, x, y, deletes) ";
+                 hair_color, map, x, y, deletes, banned_until) ";
     let values = |hero: &Hero, mut row: Separated<'_, MySql, &'static str>| {
         let c = &hero.saved.character;
         row.push_bind(c.id).push_bind(c.account_id).push_bind(c.slot).push_bind(hero.name()).push_bind(c.male);
@@ -347,7 +347,7 @@ async fn write_names(db: &mut MySqlConnection, heroes: &mut [Hero], report: &mut
         for _ in 0..9 {
             row.push("0");
         }
-        row.push_bind(hero.deletes);
+        row.push_bind(hero.deletes).push_bind(hero.banned_until);
     };
     let rename = |hero: &mut Hero| {
         let name = other_name(&hero.name(), ' ', hero.id());

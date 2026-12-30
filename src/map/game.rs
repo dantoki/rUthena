@@ -1,14 +1,19 @@
 //! What all map workers share.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+use std::time::Instant;
 
 use rusthena_data::GameData;
 use rusthena_script::Vars;
 
 use crate::dungeon::Dungeons;
-use crate::npc::{Npc, Npcs};
+use crate::npc::{Npc, Npcs, Setup};
+use crate::rules::bindings::Bindings;
+use crate::rules::command::{Online, find_name};
+use crate::rules::{Rules, Settings};
 
 /// How generous the server is, in percent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,18 +56,52 @@ impl MapInfo {
     pub(crate) fn monsters(&self, event: Option<&str>) -> u32 {
         let monsters = self.monsters.lock().unwrap_or_else(PoisonError::into_inner);
         match event {
+            // Those without any.
+            Some("") => monsters.get(&None).copied().unwrap_or(0),
             Some(event) => monsters.get(&Some(Arc::from(event))).copied().unwrap_or(0),
             None => monsters.values().sum(),
         }
     }
 }
 
-pub struct Game {
-    pub data: GameData,
-    /// Without them, the few rules of our own apply.
-    pub rules: Option<Arc<crate::rules::Rules>>,
-    pub rates: Rates,
-    pub npcs: Npcs,
+type MapFlags = HashMap<String, String>;
+
+/// The flags of all maps, for those who ask from another one.
+#[derive(Default)]
+pub(crate) struct Flags {
+    maps: RwLock<HashMap<String, MapFlags>>,
+    version: std::sync::atomic::AtomicU64,
+}
+
+impl Flags {
+    /// Rises with every change.
+    pub fn version(&self) -> u64 {
+        self.version.load(Ordering::Acquire)
+    }
+
+    pub fn of(&self, map: &str) -> MapFlags {
+        self.maps.read().unwrap_or_else(PoisonError::into_inner).get(map).cloned().unwrap_or_default()
+    }
+
+    /// Replaces the flags of all maps.
+    pub fn begin(&self, all: impl Iterator<Item = (String, MapFlags)>) {
+        *self.maps.write().unwrap_or_else(PoisonError::into_inner) = all.collect();
+        self.version.fetch_add(1, Ordering::Release);
+    }
+
+    pub fn change(&self, map: &str, flag: &str, value: Option<&str>) {
+        let mut maps = self.maps.write().unwrap_or_else(PoisonError::into_inner);
+        let flags = maps.entry(map.to_owned()).or_default();
+        match value {
+            Some(value) => drop(flags.insert(flag.to_owned(), value.to_owned())),
+            None => drop(flags.remove(flag)),
+        }
+        self.version.fetch_add(1, Ordering::Release);
+    }
+}
+
+/// What stays when files are read again.
+pub struct Common {
     /// Those that are always there; instances have more.
     pub maps: HashMap<String, MapInfo>,
     pub(crate) dungeons: Dungeons,
@@ -71,11 +110,41 @@ pub struct Game {
     /// `$@name`.
     temp_vars: Mutex<Vars>,
     vars_changed: AtomicBool,
-    /// What went wrong in scripts, and how often.
-    problems: Mutex<HashMap<String, u32>>,
     next_id: AtomicU32,
     /// Keys under which plugins stored something since the start.
     plugin_keys: Mutex<HashMap<String, HashSet<String>>>,
+    pub(crate) started: Instant,
+    pub(crate) night: AtomicBool,
+    pub(crate) flags: Flags,
+    /// Settings of `conf/battle` that changed since the rules were read.
+    settings: Mutex<HashMap<String, String>>,
+    pub(crate) bindings: Bindings,
+    /// What scripts changed about items and monsters.
+    pub(crate) changes: crate::changes::Changed,
+    /// Everyone in the world by account.
+    online: RwLock<HashMap<u32, Online>>,
+}
+
+/// What the files say, and what all maps have in common.
+pub struct Game {
+    pub data: GameData,
+    /// Without them, the few rules of our own apply.
+    pub rules: Option<Arc<Rules>>,
+    pub rates: Rates,
+    pub npcs: Arc<Npcs>,
+    /// What went wrong in scripts, and how often.
+    problems: Mutex<HashMap<String, u32>>,
+    /// Where each monster lives and how many, most first.
+    spawns: RwLock<HashMap<i64, Vec<(u16, u32)>>>,
+    pub(crate) common: Arc<Common>,
+}
+
+impl Deref for Game {
+    type Target = Common;
+
+    fn deref(&self) -> &Common {
+        &self.common
+    }
 }
 
 fn lock(vars: &Mutex<Vars>) -> MutexGuard<'_, Vars> {
@@ -86,20 +155,157 @@ impl Game {
     pub fn new(data: GameData, rates: Rates, npcs: Npcs, maps: HashMap<String, MapInfo>, vars: Vars) -> Self {
         // NPC ids are handed out from FIRST_ID in reading order.
         let first = crate::npc::FIRST_ID + data.npcs.entries.len() as u32 + 1;
-        Self {
-            data,
-            rules: None,
-            rates,
-            npcs,
+        let common = Common {
             maps,
             dungeons: Dungeons::default(),
             server_vars: Mutex::new(vars),
             temp_vars: Mutex::default(),
             vars_changed: AtomicBool::new(false),
-            problems: Mutex::default(),
             next_id: AtomicU32::new(first),
             plugin_keys: Mutex::default(),
+            started: Instant::now(),
+            night: AtomicBool::new(false),
+            flags: Flags::default(),
+            settings: Mutex::default(),
+            bindings: Bindings::default(),
+            changes: Default::default(),
+            online: RwLock::default(),
+        };
+        Self {
+            data,
+            rules: None,
+            rates,
+            npcs: Arc::new(npcs),
+            problems: Mutex::default(),
+            spawns: RwLock::default(),
+            common: Arc::new(common),
         }
+    }
+
+    /// The same world with other files.
+    pub(crate) fn renewed(&self, data: GameData, rules: Option<Arc<Rules>>, rates: Rates, npcs: Arc<Npcs>) -> Self {
+        let spawns = self.spawns.read().unwrap_or_else(PoisonError::into_inner).clone();
+        let (problems, common) = (Mutex::default(), self.common.clone());
+        Self { data, rules, rates, npcs, problems, spawns: RwLock::new(spawns), common }
+    }
+
+    /// Notes where the monsters live. The rules have to be known.
+    pub(crate) fn note_spawns(&self, setups: &HashMap<String, Setup>) {
+        let mut all: HashMap<i64, HashMap<u16, u32>> = HashMap::new();
+        for (map, setup) in setups {
+            let Some(number) = self.map_number(map) else { continue };
+            for spawn in &setup.spawns {
+                *all.entry(spawn.mob.id.into()).or_default().entry(number).or_default() += spawn.count;
+            }
+        }
+        let sorted = |maps: HashMap<u16, u32>| {
+            let mut maps: Vec<_> = maps.into_iter().collect();
+            maps.sort_by_key(|(map, count)| (std::cmp::Reverse(*count), *map));
+            maps
+        };
+        let all = all.into_iter().map(|(mob, maps)| (mob, sorted(maps))).collect();
+        *self.spawns.write().unwrap_or_else(PoisonError::into_inner) = all;
+    }
+
+    pub(crate) fn spawns_of(&self, mob: i64) -> Vec<(u16, u32)> {
+        self.spawns.read().unwrap_or_else(PoisonError::into_inner).get(&mob).cloned().unwrap_or_default()
+    }
+
+    /// Notes monsters that came to a map, or that no longer live there.
+    pub(crate) fn change_spawns(&self, map: &str, mob: i64, change: i64) {
+        let Some(number) = self.map_number(map) else { return };
+        let mut all = self.spawns.write().unwrap_or_else(PoisonError::into_inner);
+        let maps = all.entry(mob).or_default();
+        match maps.iter_mut().find(|(m, _)| *m == number) {
+            Some((_, count)) => *count = (i64::from(*count) + change).max(0) as u32,
+            None => maps.push((number, change.max(0) as u32)),
+        }
+        maps.retain(|(_, count)| *count > 0);
+        maps.sort_by_key(|(map, count)| (std::cmp::Reverse(*count), *map));
+    }
+
+    /// A function that scripts share.
+    pub(crate) fn function(&self, name: &rusthena_script::Symbol) -> Option<Arc<rusthena_script::Program>> {
+        self.npcs.function(name).or_else(|| self.data.npcs.functions.get(name).cloned())
+    }
+
+    pub(crate) fn change_setting(&self, name: &str, value: &str) {
+        let mut all = self.settings.lock().unwrap_or_else(PoisonError::into_inner);
+        all.insert(name.to_ascii_lowercase(), value.to_owned());
+    }
+
+    pub(crate) fn changed_settings(&self) -> HashMap<String, String> {
+        self.settings.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Takes over the settings of the files as they are now. Returns those
+    /// that differ from before.
+    pub(crate) fn renew_settings(&self, read: &Settings, new: &Settings) -> Vec<(String, String)> {
+        let mut changed = self.settings.lock().unwrap_or_else(PoisonError::into_inner);
+        let lower = |all: &Settings| -> Settings {
+            all.iter().map(|(name, value)| (name.to_ascii_lowercase(), value.clone())).collect()
+        };
+        let (read, new) = (lower(read), lower(new));
+        let now = |name: &str| changed.get(name).or_else(|| read.get(name));
+        let differ = new.iter().filter(|(name, value)| now(name) != Some(value));
+        let differ = differ.map(|(name, value)| (name.clone(), value.clone())).collect();
+        *changed = new.into_iter().filter(|(name, value)| read.get(name) != Some(value)).collect();
+        differ
+    }
+
+    /// The settings that differ from what the tables were read with.
+    pub(crate) fn kept_settings(&self) -> Settings {
+        self.settings.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Puts them back, as what should have followed them failed.
+    pub(crate) fn keep_settings(&self, settings: Settings) {
+        *self.settings.lock().unwrap_or_else(PoisonError::into_inner) = settings;
+    }
+
+    /// Notes that somebody is on this map now, or gone.
+    pub(crate) fn note_online(&self, account: u32, online: Option<Online>) {
+        let mut all = self.online.write().unwrap_or_else(PoisonError::into_inner);
+        match online {
+            Some(online) => drop(all.insert(account, online)),
+            None => drop(all.remove(&account)),
+        }
+    }
+
+    /// Nobody sees the new map before the player is on the way there, or what
+    /// they send would come first and find nobody.
+    pub(crate) fn move_online(&self, account: u32, online: Online, send: impl FnOnce()) {
+        let mut all = self.online.write().unwrap_or_else(PoisonError::into_inner);
+        send();
+        all.insert(account, online);
+    }
+
+    pub(crate) fn online(&self, account: u32) -> Option<Online> {
+        self.online.read().unwrap_or_else(PoisonError::into_inner).get(&account).cloned()
+    }
+
+    pub(crate) fn online_named(&self, name: &[u8], partial: bool) -> Option<u32> {
+        let all = self.online.read().unwrap_or_else(PoisonError::into_inner);
+        find_name(all.iter().map(|(id, o)| (*id, &o.name[..])), name, partial)
+    }
+
+    pub(crate) fn online_character(&self, character: u32) -> Option<u32> {
+        let all = self.online.read().unwrap_or_else(PoisonError::into_inner);
+        all.iter().find(|(_, o)| o.character == character).map(|(id, _)| *id)
+    }
+
+    /// The account of someone by the number of the account or the character.
+    pub(crate) fn online_by_id(&self, id: u32) -> Option<u32> {
+        self.online(id).map(|_| id).or_else(|| self.online_character(id))
+    }
+
+    /// The maps with somebody on them, and how many.
+    pub(crate) fn crowded(&self) -> Vec<(String, u32)> {
+        let mut maps: HashMap<String, u32> = HashMap::new();
+        for online in self.online.read().unwrap_or_else(PoisonError::into_inner).values() {
+            *maps.entry(online.map.clone()).or_default() += 1;
+        }
+        maps.into_iter().collect()
     }
 
     pub fn server_vars(&self) -> MutexGuard<'_, Vars> {
@@ -154,6 +360,11 @@ impl Game {
         self.next_id.fetch_add(1, Ordering::Relaxed)
     }
 
+    /// The first of so many ids in a row.
+    pub(crate) fn new_ids(&self, count: u32) -> u32 {
+        self.next_id.fetch_add(count, Ordering::Relaxed)
+    }
+
     pub fn players_on(&self, map: &str) -> Option<u32> {
         self.map_info(map, |m| m.players.load(Ordering::Relaxed))
     }
@@ -176,6 +387,13 @@ impl Game {
         self.map_info(map, |_| ()).is_some()
     }
 
+    /// The ground of any map.
+    pub(crate) fn cells_of(&self, map: &str) -> Option<Arc<crate::cells::Cells>> {
+        let source = || Some(self.dungeons.of_map(map)?.place(map)?.source.clone());
+        let all = &self.dungeons;
+        all.template(map).or_else(|| all.template(&source()?)).map(|t| t.cells)
+    }
+
     /// The number of a map in the rules.
     pub(crate) fn map_number(&self, map: &str) -> Option<u16> {
         let known = self.rules.as_ref()?.maps.get(map).copied();
@@ -188,11 +406,11 @@ impl Game {
     }
 
     pub(crate) fn npc(&self, id: u32) -> Option<Arc<Npc>> {
-        self.npcs.get(id).cloned().or_else(|| self.dungeons.npc(id))
+        self.npcs.get(id).or_else(|| self.dungeons.npc(id))
     }
 
     pub(crate) fn npc_named(&self, name: &str) -> Option<Arc<Npc>> {
-        self.npcs.named(name).cloned().or_else(|| self.dungeons.npc_named(name))
+        self.npcs.named(name).or_else(|| self.dungeons.npc_named(name))
     }
 
     /// `Name::OnLabel`.

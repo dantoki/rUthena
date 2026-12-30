@@ -9920,7 +9920,7 @@ mosk_dun02,48,214,5	script	Baba Yaga#rus32	4_F_BABAYAGA,{
 		if (Zeny >= .@zeny_req && countitem(.@item_req[0]) >= .@amount[0] && countitem(.@item_req[1]) >= .@amount[1] && countitem(.@item_req[2]) >= .@amount[2] && countitem(.@item_req[3]) >= .@amount[3]) {
 			.@total = countitem(.@item_req[0])/.@amount[0];
 			.@total = ( .@total <= ( countitem(.@item_req[1])/.@amount[1] ) ) ? .@total : ( countitem(.@item_req[1])/.@amount[1] );
-			.@total = ( .@total <= ( countitem(.@item_req[2])/.@amount[2] ) ) ? .@total : ( countitem(.@item_req[2])/.@amount[2] ));
+			.@total = ( .@total <= ( countitem(.@item_req[2])/.@amount[2] ) ) ? .@total : ( countitem(.@item_req[2])/.@amount[2] );
 			.@total = ( .@total <= ( countitem(.@item_req[3])/.@amount[3] ) ) ? .@total : ( countitem(.@item_req[3])/.@amount[3] );
 			.@total = ( .@total <= ( Zeny/.@zeny_req ) ) ? .@total : ( Zeny/.@zeny_req );
 			next;

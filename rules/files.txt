@@ -1,3 +1,4 @@
+c9d62a0d011a6328ccb04f7209f30410 conf/atcommands.yml
 c8fbe10f71f351aeb93ce187ae80573a conf/battle/battle.conf
 b1c3ba9ab32611fbf11a49cb4af5d72e conf/battle/battleground.conf
 747be8368230c0cccddc81abf7c91be2 conf/battle/client.conf
@@ -16,6 +17,8 @@ e3f41c48a2dd86487235b50609c80182 conf/battle/pet.conf
 fe4ffee6403f40b21dd185e2c03527a8 conf/battle/player.conf
 19607303527b5aa34395dc3513d17021 conf/battle/skill.conf
 f5082b40c64f40c14926d21e075e46db conf/battle/status.conf
+cae672ba5c1b876ad91b494f60459f44 conf/groups.yml
+b7f546e65294d1c3d3e9b616ae528f0e conf/motd.txt
 88ad3f5062f7036bb67f79c2d0c18230 conf/msg_conf/char_msg.conf
 ef166ef0ebdb2378fe136d8d3a8a70db conf/msg_conf/login_msg.conf
 35720bf10b0f27b8eaa050c8e05d1749 conf/msg_conf/map_msg.conf

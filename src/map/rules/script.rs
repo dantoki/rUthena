@@ -23,6 +23,8 @@ pub(crate) struct Caller {
     own: HashMap<(Symbol, u32), Value>,
     lengths: HashMap<Symbol, (VarRef, u32)>,
     written: Vec<(VarRef, Value)>,
+    /// The command can go on to the map of a player who is not here.
+    pub(super) travels: bool,
 }
 
 /// Entries of an array of the script that rules get to see.
@@ -88,7 +90,7 @@ impl Map {
         let player = player.or(caller.and_then(|c| c.player)).filter(|id| self.players.contains_key(id));
         let npc = caller.map(|c| c.npc.clone()).unwrap_or_else(|| self.game.npcs.system());
         let now = self.clock;
-        act(&mut ScriptHost { map: self, now, player, npc, wait: Wait::Nothing, dialogue: false })
+        act(&mut ScriptHost { map: self, now, player, npc, wait: Wait::Nothing, dialogue: false, hops: 0 })
     }
 
     /// A property of a player that only the rules know.
@@ -144,8 +146,18 @@ impl Map {
         args: &[RuleArgument],
         caller: Caller,
     ) -> (Caller, Result<Flow, String>) {
+        let player = caller.player;
         let before = self.engine.caller.replace(caller);
-        let result = self.with_rules(|map| map.call_rule_command(name, args));
+        let result = self.with_rules(|map| {
+            let unit = player.and_then(|id| map.unit(id));
+            let talks_to = unit.map(|unit| map.get(unit, "npc_id"));
+            let result = map.call_rule_command(name, args);
+            // The command may have sent the player away.
+            if let (Some(unit), Some(npc)) = (player.and_then(|id| map.unit(id)), talks_to) {
+                map.set(unit, "npc_id", npc);
+            }
+            result
+        });
         let caller = std::mem::replace(&mut self.engine.caller, before);
         (caller.expect("just put there"), result)
     }
@@ -154,7 +166,6 @@ impl Map {
         const FAILED: &str = "the rules have no scripts";
         let rules = self.engine.rules.clone().ok_or(FAILED)?;
         let function = *rules.commands.get(&name).ok_or(FAILED)?;
-        let kind = |name: &str| RuleValue::Int(rules.program.constant(name).unwrap_or(0));
         let player = self.engine.caller.as_ref().and_then(|c| c.player);
         let npc = self.engine.caller.as_ref().map_or(0, |c| c.npc.id);
         if let Some(player) = player {
@@ -164,6 +175,22 @@ impl Map {
         let count = args.len() as i64 + 2;
         let start = [player.unwrap_or(0).into(), npc.into(), count].map(RuleValue::Int);
         let state = self.rule("host_script", &mut start.clone()).obj().map_err(|_| FAILED)?;
+        let result = self.call_with_state(state, function, name, args);
+        self.rule("host_script_end", &mut [RuleValue::Obj(state)]);
+        result
+    }
+
+    fn call_with_state(
+        &mut self,
+        state: rusthena_cpp::Obj,
+        function: RuleValue,
+        name: Symbol,
+        args: &[RuleArgument],
+    ) -> Result<Flow, String> {
+        const FAILED: &str = "the rules have no scripts";
+        let rules = self.engine.rules.clone().ok_or(FAILED)?;
+        let kind = |name: &str| RuleValue::Int(rules.program.constant(name).unwrap_or(0));
+        let count = args.len() as i64 + 2;
         let name = rules.program.new_text(self, name.name().to_string());
         self.set(state, "funcname", name);
         let stack = self.part(state, "stack").ok_or(FAILED)?;
@@ -229,6 +256,7 @@ impl ScriptHost<'_> {
             own: HashMap::new(),
             lengths: HashMap::new(),
             written: Vec::new(),
+            travels: !crate::errand::asks(&name.name()) && self.hops < crate::errand::HOPS,
         };
         let mut list = Vec::with_capacity(args.len());
         for arg in &args.0 {
@@ -236,7 +264,10 @@ impl ScriptHost<'_> {
                 Value::Int(value) => RuleArgument::Int(*value),
                 Value::Str(_) => RuleArgument::Text(to_text(arg)),
                 Value::Label(at) => RuleArgument::Label(*at),
-                Value::Ref(var) if var.scope == Scope::Param => RuleArgument::Int(thread.value(self, arg)?.as_int()),
+                // Cash points are such a property as well, but the rules keep them as a variable.
+                Value::Ref(var) if var.scope == Scope::Param && !var.name.name().starts_with('#') => {
+                    RuleArgument::Int(thread.value(self, arg)?.as_int())
+                }
                 Value::Ref(var) => {
                     if matches!(var.scope, Scope::Local | Scope::Npc) && !caller.lengths.contains_key(&var.name) {
                         let length = thread.array_len(self, *var);

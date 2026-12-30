@@ -234,7 +234,7 @@ impl Realm {
     pub fn event_all(&mut self, label: &str) {
         let game = self.scenes[0].map.game.clone();
         for (npc, label) in game.npcs.listeners(label) {
-            self.order(&npc.map, Order::Event { npc: npc.id, label: *label });
+            self.order(&npc.map, Order::Event { npc: npc.id, label });
         }
     }
 
@@ -262,7 +262,10 @@ impl Realm {
         let items = items.iter().map(|(id, amount)| Some(Stack::new(*id, *amount)));
         // Basic skill, which allows trades and parties.
         let skills = vec![Skill { id: 1, level: 9, flag: 0 }];
-        Saved { character, pos: Pos::new(50, 50 + id as u16), inventory: items.collect(), skills, ..Saved::default() }
+        // With `@autotrade` and `@channel`.
+        let group = 1;
+        let pos = Pos::new(50, 50 + id as u16);
+        Saved { character, pos, group, inventory: items.collect(), skills, ..Saved::default() }
     }
 
     pub fn enter(&mut self, scene: usize, saved: Saved) {

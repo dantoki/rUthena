@@ -8,7 +8,7 @@ mode = "renewal"            # or "pre-renewal"; use a separate database for each
 # database = "mysql://rusthena:password@127.0.0.1/rusthena_renewal"
 database = "memory"
 
-listen = "0.0.0.0"
+listen = "0.0.0.0"          # "127.0.0.1" lets only this computer in
 # public_ip = "203.0.113.5" # set this when players connect over the internet
 login_port = 6900
 char_port = 6121
@@ -17,7 +17,7 @@ web_port = 8888             # guild emblems and settings of newer clients
 
 workers = 0                 # map threads; 0 = one per core
 character_slots = 15
-pin = true                  # ask for a PIN code at character selection
+pin = false                 # true asks for a PIN code at character selection
 delete_delay_hours = 24     # before a character can be deleted
 max_connections = 10000
 max_connections_per_ip = 20

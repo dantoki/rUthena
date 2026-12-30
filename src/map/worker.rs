@@ -2,8 +2,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, Barrier, Mutex, PoisonError};
+use std::sync::{Arc, Barrier, Mutex, PoisonError, RwLock, TryLockError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -16,19 +17,23 @@ use rusthena_protocol::client::MapRequest;
 use rusthena_protocol::server::{self, Vanish};
 use rusthena_script::Vars;
 use tokio::sync::mpsc::UnboundedSender;
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 use crate::cells::Cells;
 use crate::clif::{ClientLink, Outbox};
 use crate::dungeon::{Dungeon, End, Template, mode};
+use crate::errand::Errand;
 use crate::game::{Game, MapInfo, Rates};
 use crate::ids::IdMap;
 use crate::map::{Effect, Map, Order};
-use crate::npc::{NOWHERE, Npcs, Setup};
+use crate::npc::{FIRST_ID, NOWHERE, Npcs, Setup};
 use crate::path::PathFinder;
 use crate::pc::{Player, Saved};
 use crate::plugins::{self, Instances, Loader};
+use crate::reload::{self, Origin, Renewal, What};
+use crate::rules::command::{Gather, Goal, Online, Visit};
 use crate::rules::{AUTOTRADE, Castles, Group, Hub, Message, Outside, Person, Rules, Stocks, To};
+use crate::waiting::Rows;
 
 pub(crate) const STACK: usize = 64 << 20;
 const TICK: Duration = Duration::from_millis(10);
@@ -41,7 +46,7 @@ const CLOCK: Duration = Duration::from_secs(1);
 /// The worker that also looks after the clock and NPCs without a place.
 pub(crate) const FIRST: usize = 0;
 
-pub enum Command {
+pub(crate) enum Command {
     Enter {
         player: Box<Player>,
         map: String,
@@ -80,8 +85,27 @@ pub enum Command {
         text: String,
     },
     EndInstance(u32, End),
+    /// Moves a player, wherever they are.
+    Warp {
+        account_id: u32,
+        map: String,
+        pos: rusthena_protocol::Pos,
+    },
+    /// An `@command` about somebody on another map.
+    Visit(Box<Visit>),
+    Rows {
+        map: String,
+        ticket: u32,
+        rows: Rows,
+    },
+    /// A script command about something or somebody here.
+    Errand(Box<Errand>),
+    /// An `@command` about everyone.
+    Gather(Arc<Gather>),
     /// Replaces all plugins.
     Plugins(Arc<PluginSet>),
+    /// Changes over to files that were read again.
+    Renew(Arc<Renewal>),
     Stop,
 }
 
@@ -133,8 +157,27 @@ pub enum WorldEvent {
     Ban { account: u32, seconds: u64 },
     /// The player is out of the world. Sent exactly once per entry.
     Left(Box<Departure>),
+    /// Somebody changes an account or character by its name.
+    Account(AccountOrder),
+    /// A script asks the database. [`WorldHandle::answer`] takes the rows.
+    Query { map: String, ticket: u32, text: String },
+    /// A game master ends the server.
+    Shutdown,
     /// Nothing follows this: every worker has ended.
     Stopped,
+}
+
+/// What a game master wants to do to an account or a character.
+#[derive(Debug, Clone)]
+pub struct AccountOrder {
+    /// Like `ban` or `changesex`.
+    pub what: String,
+    /// The account that asks, or 0 for the server itself.
+    pub by: u32,
+    pub group: u32,
+    pub number: i64,
+    pub name: Vec<u8>,
+    pub text: Vec<u8>,
 }
 
 /// What maps use to reach the outside at once, in the order of their doing.
@@ -162,20 +205,96 @@ impl Exits {
 struct Shared {
     exits: Arc<Exits>,
     workers: Vec<Sender<Command>>,
-    game: Arc<Game>,
+    /// The one all maps have, or are just changing to.
+    game: RwLock<Arc<Game>>,
     events: UnboundedSender<WorldEvent>,
     started: Instant,
     /// Passed once every worker has sent its last handover.
     all_stopping: Barrier,
     /// Held while plugins are reloaded, so all workers end with the same ones.
     loader: Mutex<Loader>,
+    /// How to read the files again. Held while that is done.
+    origin: Mutex<Origin>,
+    /// Whether the server ends. Held while something is sent to all workers
+    /// that all have to get, or none.
+    ending: Mutex<bool>,
+    saver_behind: AtomicBool,
+}
+
+impl Shared {
+    /// Does what a command wants with files. Returns what to answer.
+    fn change_tables(self: &Arc<Self>) {
+        let game = self.game();
+        let Some(renewal) = Renewal::of_changes(&game, self.workers.len()).map(Arc::new) else { return };
+        {
+            let ending = self.ending.lock().unwrap_or_else(PoisonError::into_inner);
+            if *ending {
+                return;
+            }
+            (0..self.workers.len()).for_each(|worker| Shared::send(self, worker, Command::Renew(renewal.clone())));
+        }
+        renewal.done.wait();
+    }
+
+    fn reload(self: &Arc<Self>, origin: &Origin, command: &str, about: &str) -> anyhow::Result<String> {
+        let start = Instant::now();
+        let game = self.game();
+        let message = |number: i64| game.rules.as_ref().map(|r| r.message(number).to_owned()).unwrap_or_default();
+        if let Some((what, done)) = What::of(command) {
+            let renewal = Arc::new(reload::read(origin, &game, what, self.workers.len())?);
+            let read = start.elapsed();
+            {
+                let ending = self.ending.lock().unwrap_or_else(PoisonError::into_inner);
+                anyhow::ensure!(!*ending, "the server ends");
+                (0..self.workers.len()).for_each(|worker| Shared::send(self, worker, Command::Renew(renewal.clone())));
+            }
+            renewal.done.wait();
+            info!("@{command}: read in {read:?}, taken over in {:?}", start.elapsed() - read);
+            return Ok(message(done));
+        }
+        const LOADED: i64 = 262;
+        const UNLOADED: i64 = 1386;
+        const NOT_FOUND: i64 = 1387;
+        let load = || -> anyhow::Result<()> {
+            for (map, setup) in reload::read_file(origin, &game, about)? {
+                self.order(&map, Order::Add(Box::new(setup), true));
+            }
+            Ok(())
+        };
+        let unload = || {
+            let gone =
+                reload::forget_npcs(&game, |npc| npc.file.as_deref().is_some_and(|f| f.eq_ignore_ascii_case(about)));
+            gone.iter().for_each(|npc| self.order(&npc.map, Order::RemoveNpc(npc.id)));
+            let file: Arc<str> = about.into();
+            game.maps.keys().for_each(|map| self.order(map, Order::RemoveSpawns(file.clone())));
+            !gone.is_empty()
+        };
+        match command {
+            "unloadnpcfile" => Ok(message(if unload() { UNLOADED } else { NOT_FOUND })),
+            // What is there already must not be there twice.
+            "loadnpc" | "reloadnpcfile" => {
+                // A file with a mistake must not cost the NPCs that work.
+                reload::check_file(origin, &game, about)?;
+                unload();
+                load().map(|()| message(LOADED))
+            }
+            "reloadlogconf" => Ok("This server has no log settings. What it logs is set by RUST_LOG.".to_owned()),
+            _ => anyhow::bail!("nobody knows @{command}"),
+        }
+    }
+
+    fn order(self: &Arc<Self>, map: &str, order: Order) {
+        if let Some(worker) = self.worker_of(map) {
+            Shared::send(self, worker, Command::Order { map: map.to_owned(), order });
+        }
+    }
 }
 
 impl Outside for Arc<Shared> {
     fn answer(&self, to: To, packet: Bytes) {
         match to {
             To::Map(number) => {
-                let worker = self.game.map_name(number).and_then(|name| self.worker_of(&name));
+                let worker = self.game().map_name(number).and_then(|name| self.worker_of(&name));
                 match worker {
                     Some(worker) => Shared::send(self, worker, Command::Hub { map: number, except: 0, packet }),
                     None => warn!("the hub answers map {number}, which is not there"),
@@ -195,13 +314,22 @@ impl Outside for Arc<Shared> {
 }
 
 impl Shared {
+    fn game(&self) -> Arc<Game> {
+        self.game.read().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
     fn worker_of(&self, map: &str) -> Option<usize> {
-        if map == NOWHERE { Some(FIRST) } else { self.game.map_info(map, |m| m.worker) }
+        if map == NOWHERE { Some(FIRST) } else { self.game().map_info(map, |m| m.worker) }
     }
 
     fn send(&self, worker: usize, command: Command) {
         if self.workers[worker].send(command).is_err() {
-            error!("map worker {worker} is gone");
+            // Everyone is saved by then, and connections still end. Whoever
+            // stops the workers holds the lock.
+            let ending = self.ending.try_lock().map_or(true, |ending| *ending);
+            if !ending {
+                error!("map worker {worker} is gone");
+            }
         }
     }
 }
@@ -225,24 +353,26 @@ impl World {
         rates: Rates,
         stored: Stored,
         workers: usize,
-        loader: Loader,
+        (loader, origin): (Loader, Origin),
         events: UnboundedSender<WorldEvent>,
     ) -> anyhow::Result<Self> {
         let Stored { vars, records, people } = stored;
         let workers = workers.max(1);
         // Sorted, so map placement is the same on every start.
         let cells: BTreeMap<_, _> = cells.into_iter().collect();
-        let (npcs, mut setups) = Npcs::build(&data, |map| cells.contains_key(map));
+        let (npcs, mut setups) = Npcs::build(&data, FIRST_ID, |map| cells.contains_key(map));
         info!("{} NPCs, shops and portals", npcs.len());
         let infos = cells.keys().enumerate().map(|(i, name)| (name.clone(), MapInfo::new(i % workers))).collect();
         let mut game = Game::new(data, rates, npcs, infos, vars);
         game.rules = rules.map(Arc::new);
+        game.note_spawns(&setups);
+        game.flags.begin(setups.iter().map(|(map, setup)| (map.clone(), setup.flags.clone())));
         let cells: BTreeMap<_, _> = cells.into_iter().map(|(name, cells)| (name, Arc::new(cells))).collect();
         let template = |(name, cells): (&String, &Arc<Cells>)| {
             let Setup { npcs, flags, .. } = setups.get(name).cloned().unwrap_or_default();
             (name.clone(), Template { cells: cells.clone(), npcs, flags })
         };
-        game.dungeons.templates = cells.iter().map(template).collect();
+        game.dungeons.change_templates(|all| *all = cells.iter().map(template).collect());
         let game = Arc::new(game);
         let set = loader()?;
         plugins::check(&set, &game)?;
@@ -267,13 +397,16 @@ impl World {
         let shared = Arc::new(Shared {
             exits,
             workers: senders,
-            game,
+            game: RwLock::new(game.clone()),
             events,
             started: Instant::now(),
             all_stopping: Barrier::new(workers),
             loader: Mutex::new(loader),
+            origin: Mutex::new(origin),
+            ending: Mutex::new(false),
+            saver_behind: AtomicBool::new(false),
         });
-        let hub = match &shared.game.rules {
+        let hub = match &game.rules {
             Some(rules) => {
                 let (program, outside) = (rules.hub.clone(), Box::new(shared.clone()));
                 let run = move || Hub::new(program, records, people, outside).run(hub_inbox);
@@ -290,6 +423,7 @@ impl World {
                 let mut worker = Worker {
                     index,
                     shared: shared.clone(),
+                    game: game.clone(),
                     inbox,
                     maps,
                     locations: HashMap::default(),
@@ -319,8 +453,12 @@ impl World {
 
     /// Removes every player, which saves them, and ends the workers.
     pub fn stop(self) {
-        for worker in 0..self.shared.workers.len() {
-            self.shared.send(worker, Command::Stop);
+        {
+            let mut ending = self.shared.ending.lock().unwrap_or_else(PoisonError::into_inner);
+            *ending = true;
+            for worker in 0..self.shared.workers.len() {
+                self.shared.send(worker, Command::Stop);
+            }
         }
         for thread in self.threads {
             if thread.join().is_err() {
@@ -331,7 +469,7 @@ impl World {
         if self.hub.is_some_and(|hub| hub.join().is_err()) {
             error!("the hub crashed");
         }
-        if let Some(vars) = self.shared.game.changed_vars() {
+        if let Some(vars) = self.shared.game().changed_vars() {
             let _ = self.shared.events.send(WorldEvent::ServerVars(vars));
         }
         let _ = self.shared.events.send(WorldEvent::Stopped);
@@ -348,16 +486,21 @@ pub fn autotraders(records: &[Record]) -> Vec<(u32, u32)> {
 }
 
 impl WorldHandle {
+    /// While saving waits for the database, the regular saves pause.
+    pub fn set_saver_behind(&self, behind: bool) {
+        self.0.saver_behind.store(behind, Ordering::Relaxed);
+    }
+
     /// Whether the server always has this map, unlike those of instances.
     pub fn has_map(&self, name: &str) -> bool {
-        self.0.game.maps.contains_key(name)
+        self.0.game().maps.contains_key(name)
     }
 
     /// Whether a player who logged out in an instance still belongs there. Its
     /// number may also be that of another one, from before a restart.
     pub fn may_return(&self, saved: &Saved) -> bool {
         let character = &saved.character;
-        self.0.game.dungeons.of_map(&character.map).is_some_and(|dungeon| match dungeon.mode {
+        self.0.game().dungeons.of_map(&character.map).is_some_and(|dungeon| match dungeon.mode {
             mode::CHARACTER => dungeon.owner == character.id,
             mode::PARTY => dungeon.owner == character.party,
             mode::GUILD => dungeon.owner == character.guild,
@@ -371,13 +514,28 @@ impl WorldHandle {
         self.0.worker_of(map)
     }
 
-    pub fn game(&self) -> &Game {
-        &self.0.game
+    /// The files as they are now. A reload replaces it.
+    pub fn game(&self) -> Arc<Game> {
+        self.0.game()
     }
 
     #[cfg(test)]
     pub(crate) fn command(&self, worker: usize, command: Command) {
         self.0.send(worker, command);
+    }
+
+    /// What the database says to [`WorldEvent::Query`].
+    pub fn answer(&self, map: String, ticket: u32, rows: Rows) {
+        if let Some(worker) = self.0.worker_of(&map) {
+            self.0.send(worker, Command::Rows { map, ticket, rows });
+        }
+    }
+
+    /// Runs a rule on all maps with players.
+    pub fn tell(&self, rule: &str, numbers: [i64; 4], text: &str) {
+        for worker in 0..self.0.workers.len() {
+            self.0.send(worker, Command::Everywhere { rule: rule.to_owned(), numbers, text: text.to_owned() });
+        }
     }
 
     /// A character was made; letters can reach it from now on.
@@ -414,6 +572,7 @@ impl WorldHandle {
 struct Worker {
     index: usize,
     shared: Arc<Shared>,
+    game: Arc<Game>,
     inbox: Receiver<Command>,
     maps: HashMap<String, Map>,
     /// The map each of our players is on.
@@ -441,7 +600,7 @@ impl Worker {
             };
             self.timers = set.plugins.iter().enumerate().filter_map(timer).collect();
         }
-        let instances = Arc::new(Instances::new(set, &self.shared.game));
+        let instances = Arc::new(Instances::new(set, &self.game));
         self.maps.values_mut().for_each(|map| map.plugins = instances.clone());
         self.plugins = instances;
     }
@@ -467,12 +626,12 @@ impl Worker {
         let shared = self.shared.clone();
         std::thread::spawn(move || {
             let loader = shared.loader.lock().unwrap_or_else(PoisonError::into_inner);
-            let text = match plugins::reload(&loader, &shared.game) {
+            let text = match plugins::reload(&loader, &shared.game()) {
                 Ok(set) => {
                     let (set, count) = (Arc::new(set), shared.workers.len());
                     (0..count).for_each(|worker| shared.send(worker, Command::Plugins(set.clone())));
                     let names: Vec<_> = set.plugins.iter().map(|p| p.manifest.name.as_str()).collect();
-                    format!("Reloaded: {}. Their tables and scripts change with a restart.", names.join(", "))
+                    format!("Reloaded: {}. For their tables and scripts, use @reloadscript as well.", names.join(", "))
                 }
                 Err(e) => format!("Nothing changed: {e:#}"),
             };
@@ -480,19 +639,133 @@ impl Worker {
         });
     }
 
+    /// Reads files again beside the game and tells how that went.
+    fn reload(&self, answer: Outbox, command: String, about: String) {
+        let shared = self.shared.clone();
+        std::thread::Builder::new()
+            .name("reload".into())
+            .stack_size(STACK)
+            .spawn(move || {
+                let say = |text: &str| {
+                    // The client cuts longer lines.
+                    text.lines().take(8).for_each(|line| {
+                        let line: String = line.chars().take(200).collect();
+                        answer.send(&server::chat_own(line.as_bytes()));
+                    });
+                };
+                let origin = match shared.origin.try_lock() {
+                    Ok(origin) => origin,
+                    // It crashed the last time, which changed nothing.
+                    Err(TryLockError::Poisoned(origin)) => origin.into_inner(),
+                    Err(TryLockError::WouldBlock) => {
+                        return say("Files are being read already. Try again in a moment.");
+                    }
+                };
+                let result = catch_unwind(AssertUnwindSafe(|| shared.reload(&origin, &command, &about)));
+                match result.unwrap_or_else(|_| Err(anyhow::anyhow!("reading the files crashed, see the log"))) {
+                    Ok(text) => say(&text),
+                    Err(e) => {
+                        warn!("@{command} {about}: {e:#}");
+                        say(&format!("Nothing changed: {e:#}"));
+                    }
+                }
+            })
+            .map(drop)
+            .unwrap_or_else(|e| error!("a reload does not start: {e}"));
+    }
+
+    /// Changes over to files that were read again, together with all others.
+    fn renew(&mut self, renewal: &Renewal) {
+        if renewal.scripts {
+            for id in self.dungeons.iter().map(|d| d.id).collect::<Vec<_>>() {
+                reload::guarded("the end of an instance", "", || self.end_instance(id, End::Asked));
+            }
+        }
+        self.apply_all();
+        // All workers wait for each other here, so none may crash on the way.
+        if renewal.workers.wait().is_leader() {
+            reload::guarded("a reload", "", || renewal.change_common());
+            if renewal.scripts {
+                self.shared.exits.stocks.renew();
+            }
+            *self.shared.game.write().unwrap_or_else(PoisonError::into_inner) = renewal.game.clone();
+        }
+        renewal.workers.wait();
+        self.game = renewal.game.clone();
+        if let Some(set) = self.plugins.shared_set() {
+            let plugins = reload::guarded("starting plugins", "", || Instances::new(set, &self.game));
+            self.plugins = plugins.map_or_else(|| self.plugins.clone(), Arc::new);
+        }
+        let now = self.now();
+        let mut back = Vec::new();
+        for (name, map) in &mut self.maps {
+            let plugins = self.plugins.clone();
+            let mut players = Vec::new();
+            if reload::guarded("a reload", name, || map.renew(renewal, plugins, now, &mut players)).is_none() {
+                map.recover();
+            }
+            back.extend(players.into_iter().map(|player| (name.clone(), player)));
+        }
+        for (map, player) in back {
+            let id = player.id();
+            // Those who sell without a client have nobody who loads the map.
+            let (stays, connection) = (player.link.stays(), player.link.connection);
+            self.locations.remove(&id);
+            self.enter(player, &map);
+            if stays {
+                self.guarded(Command::Request { account_id: id, connection, request: MapRequest::Loaded });
+            }
+        }
+        self.apply_all();
+        if renewal.scripts && self.index == FIRST {
+            for label in ["OnAgitInit", "OnAgitInit2", "OnAgitInit3", "OnInit", "OnInterIfInit"] {
+                self.event_all(label);
+            }
+        }
+        self.active = true;
+        renewal.done.wait();
+    }
+
     fn now(&self) -> u64 {
         self.shared.started.elapsed().as_millis() as u64
     }
 
     fn run(mut self) {
-        let mut next_tick = Instant::now() + TICK;
-        let mut next_save = Instant::now() + SAVE_EVERY;
         if self.index == FIRST {
             let castles = ["OnAgitInit", "OnAgitInit2", "OnAgitInit3"];
             for label in ["OnInit", "OnInterIfInit", "OnInterIfInitOnce"].into_iter().chain(castles) {
                 self.event_all(label);
             }
         }
+        // Whatever happens, the maps of this worker go on.
+        while catch_unwind(AssertUnwindSafe(|| self.work())).is_err() {
+            error!("map worker {} crashed and goes on", self.index);
+            self.recover();
+            std::thread::sleep(TICK);
+        }
+        self.remove_everyone();
+    }
+
+    /// Puts maps right that crashed in the middle of something.
+    fn recover(&mut self) {
+        self.maps.values_mut().for_each(Map::recover);
+    }
+
+    /// Whether this went without a crash. A bug triggered by one player must
+    /// not take down everyone else's map.
+    fn attempt(&mut self, what: &str, act: impl FnOnce(&mut Self)) -> bool {
+        let done = catch_unwind(AssertUnwindSafe(|| act(self))).is_ok();
+        if !done {
+            error!("{what} crashed");
+            self.recover();
+        }
+        done
+    }
+
+    /// Runs until the server ends.
+    fn work(&mut self) {
+        let mut next_tick = Instant::now() + TICK;
+        let mut next_save = Instant::now() + SAVE_EVERY;
         loop {
             // With nothing going on, sleep until a message.
             let wait = match self.active {
@@ -510,7 +783,6 @@ impl Worker {
             let mut handled = 0;
             while let Some(command) = next {
                 if matches!(command, Command::Stop) {
-                    self.remove_everyone();
                     return;
                 }
                 self.guarded(command);
@@ -519,13 +791,13 @@ impl Worker {
                 next = if handled < REQUESTS_PER_TICK { self.inbox.try_recv().ok() } else { None };
             }
 
-            if !self.timers.is_empty() && catch_unwind(AssertUnwindSafe(|| self.run_plugin_timers())).is_err() {
-                error!("a plugin's timer crashed the server's side");
+            if !self.timers.is_empty() {
+                self.attempt("the timer of a plugin", Self::run_plugin_timers);
             }
             let started = Instant::now();
             if started >= next_tick {
                 if self.index == FIRST {
-                    self.check_clock();
+                    self.attempt("the clock", Self::check_clock);
                 }
                 self.tick();
                 next_tick = started + TICK;
@@ -536,7 +808,7 @@ impl Worker {
             }
             if !self.dungeons.is_empty() && started >= self.next_look {
                 self.next_look = started + CLOCK;
-                self.look_at_instances();
+                self.attempt("looking at instances", Self::look_at_instances);
             }
             if started >= next_save {
                 next_save = started + SAVE_EVERY;
@@ -545,17 +817,16 @@ impl Worker {
         }
     }
 
-    /// A bug triggered by one player must not take down everyone else's map.
     fn guarded(&mut self, command: Command) {
         let account = match &command {
             Command::Request { account_id, .. } | Command::Disconnect { account_id, .. } => Some(*account_id),
             _ => None,
         };
-        if catch_unwind(AssertUnwindSafe(|| self.handle(command))).is_ok() {
+        if self.attempt("a request", |worker| worker.handle(command)) {
             return;
         }
-        error!("a request from account {account:?} crashed; dropping the player");
         if let Some(id) = account {
+            error!("dropping account {id}, who asked for it");
             self.leave(id, LeaveReason::Disconnected);
         }
     }
@@ -590,12 +861,14 @@ impl Worker {
                 self.maps.values().flat_map(Map::players).for_each(|p| p.link.outbox.send(&packet));
             }
             Command::Group { kind, group, from, packet } => {
-                let maps = self.maps.values().filter(|m| m.name != from);
-                maps.flat_map(|m| m.members(kind, group)).for_each(|p| p.link.outbox.send(&packet));
+                for map in self.maps.values().filter(|m| m.name != from) {
+                    let listeners = map.members(kind, group).chain(map.spies(kind, group));
+                    listeners.for_each(|p| p.link.outbox.send(&packet));
+                }
             }
             Command::Hub { map, except, packet } => {
                 let now = self.now();
-                let game = self.shared.game.clone();
+                let game = self.game.clone();
                 let name = |number| game.map_name(number);
                 if map != 0 {
                     if let Some(map) = name(map).and_then(|name| self.maps.get_mut(&name)) {
@@ -615,8 +888,98 @@ impl Worker {
                 self.apply_all();
             }
             Command::EndInstance(id, why) => self.end_instance(id, why),
+            Command::Warp { account_id, map, pos } => self.warp(account_id, map, pos),
+            Command::Visit(visit) => self.visit(*visit),
+            Command::Errand(errand) => {
+                self.run_errand(errand);
+                self.apply_all();
+            }
+            Command::Rows { map, ticket, rows } => {
+                if let Some(map) = self.maps.get_mut(&map) {
+                    map.answered(ticket, rows);
+                }
+            }
+            Command::Gather(gather) => self.gather(&gather),
             Command::Plugins(set) => self.use_plugins(set),
+            Command::Renew(renewal) => self.renew(&renewal),
             Command::Stop => {}
+        }
+    }
+
+    /// Runs a script command here if what it is about is here, or passes it on.
+    fn run_errand(&mut self, errand: Box<Errand>) {
+        if let Goal::Everywhere = errand.goal {
+            let now = self.now();
+            return self.maps.values_mut().filter(|map| map.name != errand.from).for_each(|map| {
+                map.run_errand((*errand).clone(), now);
+            });
+        }
+        let (here, map) = match &errand.goal {
+            Goal::Everywhere => return,
+            Goal::Map(map) => (Some(map.clone()), Some(map.clone())),
+            Goal::Player(id) => (self.locations.get(id).cloned(), self.game.online(*id).map(|o| o.map)),
+        };
+        let now = self.now();
+        if let Some(map) = here.and_then(|map| self.maps.get_mut(&map)) {
+            // Its effects follow with those of the others.
+            return map.run_errand(*errand, now);
+        }
+        match map.and_then(|map| self.shared.worker_of(&map)).filter(|worker| *worker != self.index) {
+            Some(worker) => self.shared.send(worker, Command::Errand(errand)),
+            None => debug!("nobody is there for {errand:?}"),
+        }
+    }
+
+    /// Runs a command here if the one it is about is here, or passes it on.
+    fn visit(&mut self, mut visit: Visit) {
+        let here = match &visit.goal {
+            Goal::Everywhere => None,
+            Goal::Map(map) => Some(map.clone()),
+            Goal::Player(id) => self.locations.get(id).cloned(),
+        };
+        let now = self.now();
+        if let Some(map) = here.and_then(|map| self.maps.get_mut(&map)) {
+            map.visited(&visit, now);
+            return self.apply_all();
+        }
+        let map = match &visit.goal {
+            Goal::Everywhere => None,
+            Goal::Map(map) => Some(map.clone()),
+            Goal::Player(id) => self.game.online(*id).map(|o| o.map),
+        };
+        match map.and_then(|map| self.shared.worker_of(&map)) {
+            Some(worker) if visit.go_on() => self.shared.send(worker, Command::Visit(Box::new(visit))),
+            _ => visit.master.outbox.send(&server::chat_own(b"Character not found.")),
+        }
+    }
+
+    fn gather(&mut self, gather: &Gather) {
+        let now = self.now();
+        let mut replies = Vec::new();
+        for map in self.maps.values_mut().filter(|m| m.players().any(|p| p.loaded)) {
+            match catch_unwind(AssertUnwindSafe(|| map.gathered(gather, now))) {
+                Ok(lines) => replies.push(lines),
+                Err(_) => {
+                    error!("a command crashed on map {}", map.name);
+                    map.recover();
+                }
+            }
+        }
+        if let Some(rules) = &self.game.rules {
+            gather.answer(replies, rules);
+        }
+        self.apply_all();
+    }
+
+    /// Items or monsters that scripts changed. Several changes go together.
+    fn change_tables(&self) {
+        let shared = self.shared.clone();
+        let made = std::thread::Builder::new().name("changes".into()).spawn(move || {
+            let _alone = shared.origin.lock().unwrap_or_else(PoisonError::into_inner);
+            shared.change_tables();
+        });
+        if let Err(e) = made {
+            error!("changes of items do not start: {e}");
         }
     }
 
@@ -646,11 +1009,19 @@ impl Worker {
             return self.send_home(player, map);
         };
         let person = Person::of(&player.saved.character);
-        target.enter(player, now);
+        let online = Online::of(&player.saved, map);
+        let known = (player.saved.clone(), player.link.clone());
+        if reload::guarded("entering", map, || target.enter(player, now)).is_none() {
+            target.recover();
+            // Saved as before, and the account is free again.
+            drop(target.leave(account_id, Vanish::OutOfSight));
+            return self.depart(known.0, known.1, LeaveReason::Disconnected);
+        }
         if let Some(number) = target.number() {
             self.shared.exits.hub(Message::Arrived { person, map: number });
         }
         self.locations.insert(account_id, map.to_owned());
+        self.game.note_online(account_id, Some(online));
         if closed {
             self.leave(account_id, LeaveReason::Disconnected);
         }
@@ -661,13 +1032,13 @@ impl Worker {
         let saved = &mut player.saved;
         let home = saved.home_map.clone();
         (saved.character.map, saved.pos) = (home.clone(), saved.home);
-        match self.shared.game.maps.get(&home).map(|m| m.worker) {
+        match self.game.maps.get(&home).map(|m| m.worker) {
             Some(worker) if home != from => {
                 self.shared.send(worker, Command::Enter { player: Box::new(player), map: home });
             }
             _ => {
                 error!("map {from} is not on worker {}", self.index);
-                self.depart(player, LeaveReason::Disconnected);
+                self.depart(player.saved, player.link, LeaveReason::Disconnected);
             }
         }
     }
@@ -676,11 +1047,12 @@ impl Worker {
 
     /// Makes the maps of an instance that a script here asked for.
     fn open_instance(&mut self, id: u32) {
-        let game = self.shared.game.clone();
+        let game = self.game.clone();
         let Some(dungeon) = game.dungeons.find(id) else { return };
         for place in &dungeon.places {
-            let Some((cells, setup)) = dungeon.setup(place, &game.dungeons.templates) else { continue };
+            let Some((cells, setup)) = dungeon.setup(place, &game.dungeons) else { continue };
             let mut map = Map::new(place.name.clone(), cells, game.clone(), setup);
+            map.catch_up(self.now());
             map.exits = Some(self.shared.exits.clone());
             map.plugins = self.plugins.clone();
             self.maps.insert(place.name.clone(), map);
@@ -697,6 +1069,7 @@ impl Worker {
             let Some(map) = self.maps.get_mut(&place.name) else { continue };
             if catch_unwind(AssertUnwindSafe(|| map.run_label(label, now))).is_err() {
                 error!("{label} on map {} crashed", place.name);
+                map.recover();
             }
             let effects = std::mem::take(&mut map.effects);
             self.apply(effects);
@@ -714,7 +1087,7 @@ impl Worker {
             if let Some(why) = end {
                 self.end_instance(dungeon.id, why);
             } else if changed {
-                self.shared.game.dungeons.note(dungeon.id);
+                self.game.dungeons.note(dungeon.id);
                 let what = if dungeon.deserted() == 0 { ENTERED } else { EMPTY };
                 self.everywhere("host_instance_news", [dungeon.id.into(), what, 0, 0]);
             }
@@ -733,7 +1106,7 @@ impl Worker {
         let Some(at) = self.dungeons.iter().position(|d| d.id == id) else { return };
         let dungeon = self.dungeons.swap_remove(at);
         if dungeon.end() {
-            self.shared.game.dungeons.note(id);
+            self.game.dungeons.note(id);
         }
         self.run_in_instance(&dungeon, "OnInstanceDestroy");
         for place in &dungeon.places {
@@ -748,7 +1121,7 @@ impl Worker {
         for place in &dungeon.places {
             self.maps.remove(&place.name);
         }
-        self.shared.game.dungeons.remove(id);
+        self.game.dungeons.remove(id);
         info!("instance {id} ends: {why:?}");
         self.everywhere("host_instance_gone", [why as i64, dungeon.mode, dungeon.owner.into(), 0]);
     }
@@ -759,6 +1132,7 @@ impl Worker {
         for map in self.maps.values_mut().filter(|m| m.is_active()) {
             if catch_unwind(AssertUnwindSafe(|| map.tick(now, &mut self.paths))).is_err() {
                 error!("map {} crashed during its tick", map.name);
+                map.recover();
             }
             effects.append(&mut map.effects);
         }
@@ -768,47 +1142,70 @@ impl Worker {
 
     fn apply(&mut self, effects: Vec<Effect>) {
         for effect in effects {
-            match effect {
-                Effect::Leave { account_id, reason } => self.leave(account_id, reason),
-                Effect::Warp { account_id, map, pos } => self.warp(account_id, map, pos),
-                Effect::Order { map, order } => match self.shared.worker_of(&map) {
-                    Some(worker) => self.shared.send(worker, Command::Order { map, order }),
-                    None => warn!("order for unknown map {map}"),
-                },
-                Effect::Everyone(packet) => {
-                    for worker in 0..self.shared.workers.len() {
-                        self.shared.send(worker, Command::Everyone(packet.clone()));
-                    }
+            self.attempt("what a map wants done", |worker| worker.apply_one(effect));
+        }
+    }
+
+    fn apply_one(&mut self, effect: Effect) {
+        match effect {
+            Effect::Leave { account_id, reason } => self.leave(account_id, reason),
+            Effect::Warp { account_id, map, pos } => self.warp(account_id, map, pos),
+            Effect::Order { map, order } => match self.shared.worker_of(&map) {
+                Some(worker) => self.shared.send(worker, Command::Order { map, order }),
+                None => warn!("order for unknown map {map}"),
+            },
+            Effect::Everyone(packet) => {
+                for worker in 0..self.shared.workers.len() {
+                    self.shared.send(worker, Command::Everyone(packet.clone()));
                 }
-                Effect::Group { kind, group, from, packet } => {
-                    for worker in 0..self.shared.workers.len() {
-                        let (from, packet) = (from.clone(), packet.clone());
-                        self.shared.send(worker, Command::Group { kind, group, from, packet });
-                    }
-                }
-                Effect::Everywhere { rule, numbers, text } => {
-                    for worker in 0..self.shared.workers.len() {
-                        let (rule, text) = (rule.clone(), text.clone());
-                        self.shared.send(worker, Command::Everywhere { rule, numbers, text });
-                    }
-                }
-                Effect::EventAll(label) => self.event_all(&label),
-                Effect::OpenInstance(id) => self.open_instance(id),
-                Effect::EndInstance(id, why) => {
-                    if let Some(dungeon) = self.shared.game.dungeons.find(id) {
-                        self.shared.send(dungeon.worker, Command::EndInstance(id, why));
-                    }
-                }
-                Effect::ReloadPlugins(answer) => self.reload_plugins(answer),
             }
+            Effect::Group { kind, group, from, packet } => {
+                for worker in 0..self.shared.workers.len() {
+                    let (from, packet) = (from.clone(), packet.clone());
+                    self.shared.send(worker, Command::Group { kind, group, from, packet });
+                }
+            }
+            Effect::Everywhere { rule, numbers, text } => {
+                for worker in 0..self.shared.workers.len() {
+                    let (rule, text) = (rule.clone(), text.clone());
+                    self.shared.send(worker, Command::Everywhere { rule, numbers, text });
+                }
+            }
+            Effect::EventAll(label) => self.event_all(&label),
+            Effect::OpenInstance(id) => self.open_instance(id),
+            Effect::EndInstance(id, why) => {
+                if let Some(dungeon) = self.game.dungeons.find(id) {
+                    self.shared.send(dungeon.worker, Command::EndInstance(id, why));
+                }
+            }
+            Effect::Visit(visit) => self.visit(visit),
+            Effect::Errand(errand) if matches!(errand.goal, Goal::Everywhere) => {
+                self.game.keep_errand(&errand);
+                for worker in 0..self.shared.workers.len() {
+                    self.shared.send(worker, Command::Errand(errand.clone()));
+                }
+            }
+            Effect::Errand(errand) => self.run_errand(errand),
+            Effect::Ask { map, ticket, text } => {
+                let _ = self.shared.events.send(WorldEvent::Query { map, ticket, text });
+            }
+            Effect::ChangeTables => self.change_tables(),
+            Effect::Gather(master, line) => {
+                let gather = Arc::new(Gather::new(master, line, self.shared.workers.len()));
+                for worker in 0..self.shared.workers.len() {
+                    self.shared.send(worker, Command::Gather(gather.clone()));
+                }
+            }
+            Effect::ReloadPlugins(answer) => self.reload_plugins(answer),
+            Effect::Reload { answer, command, about } => self.reload(answer, command, about),
         }
     }
 
     /// Runs a label on every NPC that has it, on the workers of their maps.
     fn event_all(&self, label: &str) {
-        for (npc, label) in self.shared.game.npcs.listeners(label) {
+        for (npc, label) in self.game.npcs.listeners(label) {
             if let Some(worker) = self.shared.worker_of(&npc.map) {
-                let order = Order::Event { npc: npc.id, label: *label };
+                let order = Order::Event { npc: npc.id, label };
                 self.shared.send(worker, Command::Order { map: npc.map.clone(), order });
             }
         }
@@ -836,10 +1233,18 @@ impl Worker {
     }
 
     fn warp(&mut self, account_id: u32, map: String, pos: rusthena_protocol::Pos) {
-        let Some(worker) = self.shared.game.map_info(&map, |m| m.worker) else {
+        let Some(worker) = self.game.map_info(&map, |m| m.worker) else {
             warn!("warp to unknown map {map}");
             return;
         };
+        if !self.locations.contains_key(&account_id) {
+            // A command of a visitor, or one from here about somebody elsewhere.
+            let there = self.game.online(account_id).and_then(|o| self.shared.worker_of(&o.map));
+            if let Some(there) = there.filter(|w| *w != self.index) {
+                self.shared.send(there, Command::Warp { account_id, map, pos });
+            }
+            return;
+        }
         let clock = self.now();
         if let Some(here) = self.locations.get(&account_id).and_then(|here| self.maps.get_mut(here)) {
             here.clock = clock;
@@ -855,7 +1260,10 @@ impl Worker {
         if worker == self.index {
             self.enter(player, &map);
         } else {
-            self.shared.send(worker, Command::Enter { player: Box::new(player), map });
+            let online = Online::of(&player.saved, &map);
+            self.game.move_online(account_id, online, || {
+                self.shared.send(worker, Command::Enter { player: Box::new(player), map });
+            });
         }
     }
 
@@ -870,25 +1278,32 @@ impl Worker {
             // The script may crash, the player is saved in any case.
             if catch_unwind(AssertUnwindSafe(|| map.farewell(account_id, now))).is_err() {
                 error!("a logout script crashed");
+                map.recover();
             }
         }
         if let Some(player) = self.remove(account_id, Vanish::LoggedOut) {
-            self.depart(player, reason);
+            self.depart(player.saved, player.link, reason);
         }
     }
 
-    fn depart(&self, player: Player, reason: LeaveReason) {
-        let Player { saved, link, .. } = player;
+    fn depart(&self, saved: Saved, link: ClientLink, reason: LeaveReason) {
+        self.game.note_online(saved.character.account_id, None);
         self.shared.exits.hub(Message::Left(Person::of(&saved.character)));
         let left = Departure { saved, link, reason };
         let _ = self.shared.events.send(WorldEvent::Left(Box::new(left)));
     }
 
     fn save_everyone(&mut self) {
+        if self.shared.saver_behind.load(Ordering::Relaxed) {
+            return;
+        }
         for map in self.maps.values_mut() {
             if catch_unwind(AssertUnwindSafe(|| map.save_ruled())).is_err() {
                 error!("map {} crashed while saving", map.name);
+                map.recover();
             }
+            // Maps without players have no other time for it.
+            map.tidy();
         }
         // The rules know everyone else and have saved them.
         let others = self.maps.values().flat_map(|m| m.players().filter(|p| !m.is_ruled(p.id())));
@@ -897,7 +1312,7 @@ impl Worker {
             let _ = self.shared.events.send(WorldEvent::Save(changes));
         }
         if self.index == FIRST
-            && let Some(vars) = self.shared.game.changed_vars()
+            && let Some(vars) = self.game.changed_vars()
         {
             let _ = self.shared.events.send(WorldEvent::ServerVars(vars));
         }
@@ -910,13 +1325,13 @@ impl Worker {
         }
         self.maps.values_mut().for_each(|m| m.engine.stopping = true);
         for id in ids {
-            self.leave(id, LeaveReason::Disconnected);
+            self.attempt("a player leaving", |worker| worker.leave(id, LeaveReason::Disconnected));
         }
         // Players handed to us by other workers while stopping must be saved too.
         self.shared.all_stopping.wait();
         while let Ok(command) = self.inbox.try_recv() {
             if let Command::Enter { player, .. } = command {
-                self.depart(*player, LeaveReason::Disconnected);
+                self.depart(player.saved, player.link, LeaveReason::Disconnected);
             }
         }
     }

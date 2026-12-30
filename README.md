@@ -6,7 +6,7 @@ game rules on a new, multithreaded core, for Linux and Windows.
 `Client 2025-07-16` · `Renewal and pre-Renewal` · `MariaDB` · `GPL-3.0`
 
 > [!WARNING]
-> **Not yet tested with a real game client.** The automated tests use a test client that
+> **Only tried briefly with a real game client.** The automated tests use a test client that
 > sends the same packets. Try it with friends before you open it to players.
 
 [Quick start](#quick-start) ·
@@ -22,7 +22,7 @@ game rules on a new, multithreaded core, for Linux and Windows.
   leaves the others room.
 - **Familiar.** `conf`, `db` and `npc` have the same files in the same places as in rAthena.
 - **No recompiling.** Switch between Renewal and pre-Renewal with one line. Change a table,
-  a script or even a damage formula, and restart.
+  a script or even a damage formula, and load it with a `@reload` command or a restart.
 - **Mods as plugins.** They run in a sandbox, need permission for what they do, and the
   same file works on Linux and Windows.
 - **Built against exploits.** The server's own code is memory-safe Rust. Trades, mail and
@@ -45,7 +45,8 @@ The first build takes a few minutes. The server is up when it says
 `ready on ports 6900, 6121, 5121 and 8888`.
 
 1. Point your client's `clientinfo.xml` at the server's address, port `6900`.
-2. Log in as `test1` or `test2`, password `test`.
+2. Log in as `test1` or `test2`, password `test`. They only exist without a database, and only
+   while `listen` in `conf/rusthena.toml` is `127.0.0.1`, so nobody else can use them.
 3. `test1` is a game master: type `@help` in the game.
 
 Everything is forgotten when this server stops. For one that keeps its players, see
@@ -55,25 +56,26 @@ Everything is forgotten when this server stops. For one that keeps its players, 
 
 | Area | What works |
 |---|---|
-| **Accounts** | PIN codes, bans, several characters, delayed deletion |
+| **Accounts** | PIN codes (off by default), bans, several characters, delayed deletion |
+| **Commands** | All of rAthena's `@commands` and `#charcommands`, with `groups.yml` and `atcommands.yml` |
 | **Fighting** | Skills, status effects and formulas, by rAthena's own rules |
 | **Items** | Equipment, cards, refining, random options, storage, cart, mail |
 | **Trade** | Player trades, vending, buying stores, `@autotrade`, NPC and cash shops |
 | **Groups** | Parties, guilds, clans, friends, chat channels, guild emblems |
 | **War of Emperium** | Castles, guardians, sieges |
 | **Companions** | Pets, homunculi, mercenaries, elementals |
-| **Content** | rAthena's NPC scripts, quests, achievements, instances |
+| **Content** | rAthena's NPC scripts and all its script commands, quests, achievements, instances |
 
 **Not there yet**
 
-- Most of rAthena's @commands, such as `@go` and `@kick`, and the permissions of `groups.yml`.
-  `@help` lists those that work.
-- Battleground queue, walls made by scripts, and NPC chat rooms.
+- The battleground queue across maps.
+- Script commands that ask about another map, such as `getmapunits`, `checkwall` and
+  `guardianinfo`, only know the map their NPC is on.
 - The shop catalog across maps, and the Sale tab of the cash shop.
 - Expelling a guild member who is standing in a castle on another map.
 
-Not every skill and script has been tried. If a script needs something that is missing, it
-stops with a message in the log.
+Every command runs in the automated tests, but not every use of it, nor every skill and
+script, has been tried. What goes wrong is in the log.
 
 ## Compared with rAthena
 
@@ -83,12 +85,12 @@ can help to test it.
 
 | | rAthena | Rusthena | Better |
 |---|---|---|---|
-| **Proven with real clients** | For many years, on many servers | Not yet | rAthena |
+| **Proven with real clients** | For many years, on many servers | Barely tried | rAthena |
 | **Completeness** | Everything | [Some gaps](#features) | rAthena |
-| **@commands** | About 300, with permissions per group | About 30, for game masters only | rAthena |
+| **@commands** | About 300, with permissions per group | The same, from the same files | Even |
 | **Client versions** | Many | 2025-07-16 only | rAthena |
 | **Community and guides** | Large | None yet | rAthena |
-| **Changes while running** | Scripts, tables and settings can be reloaded | Plugin code only; the rest needs a restart of about 6 seconds | rAthena |
+| **Changes while running** | Scripts, tables and settings can be reloaded | The same, and nothing changes if a file is broken | Even |
 | **Memory** | 540 to 750 MB | About 1 GB | rAthena |
 | **CPU, players spread out** | 53% of a core | 63 to 72% of a core | rAthena |
 | **CPU, big crowds** | At its limit with one core | Uses several cores | Rusthena |
@@ -123,12 +125,14 @@ has CPU and memory for each case.
 
 ## Customize
 
-Edit, then restart. `rusthena check` tells you what is wrong before you do.
+Edit, then restart or use the [reload command](doc/server.md#change-things-while-it-runs) for
+it. `rusthena check` tells you what is wrong before you do.
 
 | To change | Edit |
 |---|---|
 | Rates, ports, Renewal or pre-Renewal, start map and items | `conf/rusthena.toml` |
 | Battle settings | `conf/import/battle_conf.txt` |
+| Who may use which `@command` | `conf/groups.yml` |
 | Items, monsters, skills and other tables | The file of that name in `db/import`: only your own entries |
 | NPCs | A script in `npc/custom`, with a line in `npc/scripts_custom.conf` |
 | Your own maps | `map_cache.dat` (from rAthena's `mapcache` tool) and `map_index.txt` in `db/import` |
@@ -165,7 +169,7 @@ From the source code, write `cargo run --release --` instead of `rusthena`.
 | `rusthena setup` | Write the config |
 | `rusthena check` | Load everything and say what is wrong, without starting |
 | `rusthena add-account NAME` | Create an account; also `password`, `reset-pin`, `ban`, `unban` |
-| `rusthena game-master NAME` | Allow @commands |
+| `rusthena game-master NAME` | Allow all @commands; `rusthena group NAME NUMBER` for another group |
 | `rusthena migrate ADDRESS` | Take over accounts, characters and guilds from an rAthena database |
 | `rusthena import FOLDER` | Update from rAthena |
 | `rusthena keep FOLDER` | Take over your changes when you upgrade Rusthena |

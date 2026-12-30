@@ -472,6 +472,51 @@ impl Program {
         }
     }
 
+    /// The same for these arguments: of several functions with one name, the
+    /// one whose parameters are of their classes.
+    #[inline]
+    pub(crate) fn choose_method<H: Host>(
+        &self,
+        host: &mut H,
+        class: Sym,
+        method: Sym,
+        args: &[Value],
+    ) -> Option<Method> {
+        match self.methods.get(&(class, method)) {
+            Some(list) if list.len() > 1 => Some(self.choose(host, list, args)),
+            _ => self.find_method(class, method, args.len()),
+        }
+    }
+
+    #[inline(never)]
+    fn choose<H: Host>(&self, host: &mut H, list: &[Method], args: &[Value]) -> Method {
+        let classes: Vec<_> = args.iter().map(|a| a.obj().ok().and_then(|o| self.class_of(host, o))).collect();
+        let strange = |method: &&Method| {
+            let Method::Rule(function) = method else { return (0, 0, 0) };
+            let params = &self.functions[*function as usize].params;
+            let fits = params.len() >= args.len() || params.last().is_some_and(|p| p.rest);
+            let missing = params.iter().skip(args.len()).any(|p| p.default.is_none() && !p.rest);
+            let differs = params.iter().zip(&classes).map(|(p, given)| match (p.class, *given) {
+                (Some(wanted), Some(given)) if self.is_a(given, wanted) => 0,
+                (Some(_), Some(_)) => 2,
+                (None, Some(_)) => 1,
+                _ => 0,
+            });
+            (u8::from(!fits) * 2 + u8::from(missing), differs.sum::<u32>(), params.len())
+        };
+        *list.iter().min_by_key(strange).expect("several methods")
+    }
+
+    fn is_a(&self, mut class: Sym, wanted: Sym) -> bool {
+        while class != wanted {
+            match self.parsed.classes.get(&class) {
+                Some(Some(base)) => class = *base,
+                _ => return false,
+            }
+        }
+        true
+    }
+
     /// The function with a body that takes this many arguments.
     pub(crate) fn overload(&self, name: Sym, args: usize, body: bool) -> Option<u32> {
         let fits = |f: &&u32| {

@@ -56,6 +56,9 @@ pub struct Config {
     pub plugins: Grants,
     pub rates: Rates,
     pub start: Start,
+    /// Where this was read from.
+    #[serde(skip)]
+    pub file: Option<PathBuf>,
 }
 
 /// How generous the server is, in percent.
@@ -125,7 +128,7 @@ impl Default for Config {
             web_port: 8888,
             workers: 0,
             character_slots: 15,
-            pin: true,
+            pin: false,
             delete_delay_hours: 24,
             max_connections: 10_000,
             max_connections_per_ip: 20,
@@ -133,6 +136,7 @@ impl Default for Config {
             plugins: Grants::new(),
             rates: Rates::default(),
             start: Start::default(),
+            file: None,
         }
     }
 }
@@ -150,6 +154,7 @@ impl Config {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("reading {} (`rusthena setup` creates it)", path.display()))?;
         let mut config = Self::parse(&text).with_context(|| path.display().to_string())?;
+        config.file = Some(path.to_owned());
         if let Some(url) = database_variable() {
             config.database = url;
         }

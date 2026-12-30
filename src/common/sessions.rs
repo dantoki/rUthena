@@ -41,6 +41,7 @@ enum Stage {
     },
     /// In the world, or leaving it and still being saved.
     InWorld {
+        char_id: u32,
         outbox: Outbox,
     },
 }
@@ -75,7 +76,7 @@ impl Sessions {
     pub fn login(&self, account_id: u32) -> Result<Keys, StillOnline> {
         let mut sessions = self.lock();
         match sessions.get(&account_id).map(|s| &s.stage) {
-            Some(Stage::InWorld { outbox }) => {
+            Some(Stage::InWorld { outbox, .. }) => {
                 outbox.disconnect();
                 return Err(StillOnline);
             }
@@ -127,11 +128,33 @@ impl Sessions {
     pub fn kick(&self, account_id: u32) {
         let mut sessions = self.lock();
         match sessions.get(&account_id).map(|s| &s.stage) {
-            Some(Stage::InWorld { outbox }) => outbox.disconnect(),
+            Some(Stage::InWorld { outbox, .. }) => outbox.disconnect(),
             Some(Stage::AtCharacters { kick }) => kick.notify_one(),
             Some(_) => drop(sessions.remove(&account_id)),
             None => {}
         }
+    }
+
+    /// Ends it if it is about this character. Someone who still chooses one
+    /// starts over, with the list as it is now.
+    pub fn kick_character(&self, account_id: u32, character: u32) {
+        let other = match self.lock().get(&account_id).map(|s| &s.stage) {
+            Some(Stage::InWorld { char_id, .. } | Stage::ToWorld { char_id, .. }) => *char_id != character,
+            _ => false,
+        };
+        if !other {
+            self.kick(account_id);
+        }
+    }
+
+    pub fn is_in_world(&self, account_id: u32) -> bool {
+        self.lock().get(&account_id).is_some_and(|s| matches!(s.stage, Stage::InWorld { .. }))
+    }
+
+    pub fn plays(&self, account_id: u32, character: u32) -> bool {
+        let sessions = self.lock();
+        let stage = sessions.get(&account_id).map(|s| &s.stage);
+        matches!(stage, Some(Stage::InWorld { char_id, .. }) if *char_id == character)
     }
 
     pub fn select(&self, account_id: u32, connection: &Arc<Notify>, slot: u8, char_id: u32) -> bool {
@@ -167,17 +190,17 @@ impl Sessions {
         if chosen != char_id || until <= Instant::now() {
             return None;
         }
-        session.stage = Stage::InWorld { outbox: outbox.clone() };
+        session.stage = Stage::InWorld { char_id, outbox: outbox.clone() };
         Some(slot)
     }
 
     /// A player who trades without a client is back after a restart.
-    pub fn resume(&self, account_id: u32, outbox: &Outbox) -> bool {
+    pub fn resume(&self, account_id: u32, char_id: u32, outbox: &Outbox) -> bool {
         let mut sessions = self.lock();
         if sessions.contains_key(&account_id) {
             return false;
         }
-        let stage = Stage::InWorld { outbox: outbox.clone() };
+        let stage = Stage::InWorld { char_id, outbox: outbox.clone() };
         sessions.insert(account_id, Session { keys: Keys::random(), token: new_token(), pin: false, stage });
         true
     }

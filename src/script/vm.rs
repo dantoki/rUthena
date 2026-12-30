@@ -37,6 +37,11 @@ pub trait Host {
     /// Variables other than `.@` and `.`.
     fn get(&mut self, var: VarRef) -> Result<Value, String>;
     fn set(&mut self, var: VarRef, value: Value) -> Result<(), String>;
+    /// Sets a variable of the player with this character instead of the
+    /// attached one.
+    fn set_of(&mut self, character: i64, var: VarRef, _value: Value) -> Result<(), String> {
+        Err(format!("{}: there is no player {character}", var.name.name()))
+    }
     /// Highest used index plus one.
     fn array_len(&mut self, var: VarRef) -> u32;
     /// A command the script crate does not know. References in `args` are
@@ -78,6 +83,8 @@ struct Frame {
     base: usize,
     locals: Vars,
     args: Vec<Value>,
+    /// A script of its own: its end is not that of the others.
+    apart: bool,
 }
 
 pub struct Thread {
@@ -101,7 +108,14 @@ const MAX_TEXT: usize = 64 * 1024;
 
 impl Thread {
     pub fn new(program: Arc<Program>, pc: u32) -> Self {
-        let main = Frame { program: program.clone(), return_to: 0, base: 0, locals: Vars::default(), args: vec![] };
+        let main = Frame {
+            program: program.clone(),
+            return_to: 0,
+            base: 0,
+            locals: Vars::default(),
+            args: vec![],
+            apart: false,
+        };
         Self { program, pc, stack: Vec::new(), frames: vec![main], limited: true }
     }
 
@@ -126,6 +140,11 @@ impl Thread {
 
     fn frame(&self) -> &Frame {
         self.frames.last().expect("the main frame is never removed")
+    }
+
+    /// Where it goes on, for others who are to run the rest as well.
+    pub fn place(&self) -> (Arc<Program>, u32) {
+        (self.program.clone(), self.pc)
     }
 
     pub fn call_args(&self) -> &[Value] {
@@ -329,6 +348,7 @@ impl Thread {
                     match flow.map_err(|e| format!("{}: {e}", name.name()))? {
                         Flow::Value(value) => self.stack.push(value),
                         Flow::Wait => return Ok(Stop::Waiting),
+                        Flow::End if self.end() => {}
                         Flow::End => return Ok(Stop::Ended),
                         Flow::Call => {}
                     }
@@ -354,13 +374,13 @@ impl Thread {
                     if self.frames.len() == 1 {
                         return Ok(Stop::Ended);
                     }
-                    let frame = self.frames.pop().expect("checked above");
-                    self.stack.truncate(frame.base);
-                    self.program = frame.program;
-                    self.pc = frame.return_to;
-                    self.stack.push(value);
+                    self.leave(value);
                 }
-                Op::End => return Ok(Stop::Ended),
+                Op::End => {
+                    if !self.end() {
+                        return Ok(Stop::Ended);
+                    }
+                }
             }
         }
     }
@@ -390,9 +410,39 @@ impl Thread {
         }
         let caller = std::mem::replace(&mut self.program, program);
         let base = self.stack.len();
-        self.frames.push(Frame { program: caller, return_to: self.pc, base, locals: Vars::default(), args });
+        self.frames.push(Frame {
+            program: caller,
+            return_to: self.pc,
+            base,
+            locals: Vars::default(),
+            args,
+            apart: false,
+        });
         self.pc = to;
         Ok(())
+    }
+
+    /// Runs another script, like that of an item, and goes on after it.
+    pub fn enter_apart(&mut self, host: &mut impl Host, program: Arc<Program>) -> Result<(), String> {
+        self.enter(host, program, 0, vec![])?;
+        self.frames.last_mut().expect("just put there").apart = true;
+        Ok(())
+    }
+
+    /// Whether there is a script that goes on when this one ends.
+    fn end(&mut self) -> bool {
+        let Some(at) = self.frames.iter().rposition(|f| f.apart) else { return false };
+        self.frames.truncate(at + 1);
+        self.leave(Value::Int(0));
+        true
+    }
+
+    fn leave(&mut self, value: Value) {
+        let frame = self.frames.pop().expect("only called for what was entered");
+        self.stack.truncate(frame.base);
+        self.program = frame.program;
+        self.pc = frame.return_to;
+        self.stack.push(value);
     }
 }
 

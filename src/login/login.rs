@@ -52,7 +52,7 @@ async fn check_login(shared: &Shared, user: &[u8], password: Vec<u8>, peer: &Pee
         let hash = password::hash_later(password).await?;
         shared.db.renew_password(account.id, &account.password_hash, &hash).await?;
     }
-    shared.db.logged_in(account.id).await?;
+    shared.db.logged_in(account.id, &ip.to_string()).await?;
     info!("account {} logged in from {ip}", account.id);
     let world = WorldEntry {
         ip: advertised_ip(shared.config.public_ip, peer.remote, peer.local),

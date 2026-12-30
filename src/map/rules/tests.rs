@@ -37,7 +37,7 @@ pub(super) fn game(ruleset: Ruleset) -> Arc<Game> {
             let rules = s.spawn(|| super::load(&source, &source.names().unwrap(), Rates::default()).unwrap());
             (data.join().unwrap(), rules.join().unwrap())
         });
-        let (npcs, _) = Npcs::build(&data, |map| map == MAP);
+        let (npcs, _) = Npcs::build(&data, crate::npc::FIRST_ID, |map| map == MAP);
         let maps = [MAP, TOWN].map(|name| (name.to_owned(), MapInfo::new(0)));
         let mut game = Game::new(data, Rates::default(), npcs, HashMap::from(maps), Default::default());
         game.rules = Some(Arc::new(rules));
@@ -118,7 +118,7 @@ impl Scene {
 
     pub fn monster(&mut self, mob: u32, pos: Pos) -> u32 {
         let mob = self.map.game.data.mobs.get(mob).unwrap().clone();
-        let wave = Wave { name: mob.name.clone(), mob, count: 1, area: (pos, pos), event: None };
+        let wave = Wave { name: mob.name.clone(), mob, count: 1, area: (pos, pos), event: None, first_id: None };
         self.map.add_wave(&wave, self.now)[0]
     }
 
@@ -134,6 +134,26 @@ impl Scene {
 /// or a map or monster that this small world does not have.
 pub(super) fn is_ours(problem: &str) -> bool {
     !["does nothing yet", "does not exist", "rules say:"].iter().any(|f| problem.contains(f))
+}
+
+impl Scene {
+    /// What could keep a unit from using skills.
+    fn why_quiet(&mut self, id: u32) -> String {
+        let Some(unit) = self.map.unit(id) else { return "is gone".into() };
+        let mut found = format!("now {}", self.now);
+        for (part, names) in [
+            ("ud", &["skilltimer", "canact_tick", "canmove_tick", "walktimer", "skill_id"][..]),
+            ("status", &["hp", "sp"]),
+            ("sc", &["opt1", "opt2", "option"]),
+            ("state", &["dead_sit", "block_action", "skillonly", "vending", "buyingstore"]),
+        ] {
+            let Some(place) = self.map.part(unit, part) else { continue };
+            for name in names {
+                found += &format!(" {name}={}", self.map.int(place, name));
+            }
+        }
+        found
+    }
 }
 
 fn skill_on(skill: u16, level: u16, target: u32) -> MapRequest {
@@ -216,7 +236,12 @@ fn every_skill(ruleset: Ruleset, part: u16) {
         }
         let npc = s.map.rule("host_skill_name", &mut [number]);
         let npc = s.map.text(npc).starts_with(b"NPC_");
-        if !s.map.monsters.contains_key(&dummy) {
+        // Class Change can make a boss of it, which would fight back.
+        if s.map.monsters.get(&dummy).is_none_or(|m| m.mob.id != PORING) {
+            if s.map.monsters.contains_key(&dummy) {
+                println!("{id}: the monster was {}", s.map.monsters[&dummy].mob.name);
+                s.map.remove_monster(dummy, rusthena_protocol::server::Vanish::OutOfSight, s.now);
+            }
             dummy = s.monster(PORING, Pos::new(50, 51));
         }
         s.map.relocate(dummy, Pos::new(50, 51));
@@ -266,7 +291,8 @@ fn every_skill(ruleset: Ruleset, part: u16) {
             .iter()
             .any(|p| ["09cb", "011a", "01de", "0117", "07fb", "013e", "0b1a", "0983", "043f"].contains(&p.as_str()))
         {
-            quiet.push(format!("{id}{}{sent:?}", if npc { "N" } else { "" }));
+            let why = s.why_quiet(by);
+            quiet.push(format!("{id}{}{sent:?} {why}", if npc { "N" } else { "" }));
         }
         for (problem, _) in s.map.game.problems() {
             if is_ours(&problem) && seen.insert(problem.clone()) {
@@ -348,4 +374,84 @@ script_sweeps! {
     every_script_pre_renewal_1: PreRenewal 1,
     every_script_pre_renewal_2: PreRenewal 2,
     every_script_pre_renewal_3: PreRenewal 3,
+}
+
+#[test]
+#[ignore = "a list to read"]
+fn inventory() {
+    let game = game(Ruleset::Renewal);
+    let rules = game.rules.as_ref().unwrap();
+    let program = &rules.program;
+    let own = |name: &str| crate::script::is_known(rusthena_script::Symbol::new(name));
+    let line = |kind: &str, name: &str, rule: &str| {
+        let gaps = program.gaps(rule);
+        println!(
+            "{kind}\t{name}\t{rule}\t{}\tF:{}\tX:{}\tN:{}",
+            program.has(rule),
+            gaps.functions.into_iter().collect::<Vec<_>>().join(","),
+            gaps.fields.into_iter().collect::<Vec<_>>().join(","),
+            gaps.names.into_iter().collect::<Vec<_>>().join(",")
+        );
+    };
+    for (name, value) in &*rules.commands {
+        let Value::Function(rule) = value else { continue };
+        let name = name.name().to_string();
+        line(if own(&name) { "own" } else { "rule" }, &name, program.text(*rule));
+    }
+    let source = std::fs::read_to_string("../../rules/map/atcommand.cpp").unwrap();
+    for part in source.split("\nACMD_FUNC(").skip(1) {
+        let name = part.split(')').next().unwrap();
+        line("at", name, &format!("atcommand_{name}"));
+    }
+    for (user, gaps) in program.direct_gaps() {
+        let all: Vec<_> = gaps
+            .functions
+            .into_iter()
+            .map(|f| f + "()")
+            .chain(gaps.fields.into_iter().map(|f| format!(".{f}")))
+            .chain(gaps.names)
+            .collect();
+        println!("direct\t{user}\t{}", all.join(" "));
+    }
+    for (name, error) in program.skipped() {
+        println!("skipped\t{name}\t{error}");
+    }
+}
+
+/// Skills have the elements of the tables, which they lost once.
+#[test]
+fn skills_have_elements() {
+    on_map_thread(|| {
+        let mut s = Scene::new(Ruleset::PreRenewal);
+        // Fire bolt, cold bolt, lightning bolt and heal.
+        for (skill, element) in [(19, "ELE_FIRE"), (14, "ELE_WATER"), (20, "ELE_WIND"), (28, "ELE_HOLY")] {
+            let found = s.map.rule("skill_get_ele", &mut [Value::Int(skill), Value::Int(1)]).int().unwrap();
+            assert_eq!(Some(found), s.map.program().unwrap().constant(element), "skill {skill}");
+        }
+    });
+}
+
+/// After a crash in the middle of a rule, the map goes on and still saves.
+#[test]
+fn goes_on_after_a_crash() {
+    on_map_thread(|| {
+        let mut s = Scene::new(Ruleset::Renewal);
+        s.join(1, SWORDMAN, Pos::new(50, 50), &[]);
+        let zeny = |s: &Scene| s.map.players[&1].saved.character.zeny;
+        let crash = std::panic::AssertUnwindSafe(|| s.map.with_rules(|_| panic!("on purpose")));
+        assert!(std::panic::catch_unwind(crash).is_err());
+        s.map.recover();
+        let before = zeny(&s);
+        let gain = [Value::Int(5), Value::Int(0), Value::Int(0)];
+        s.map.unit_rule("pc_getzeny", 1, &gain);
+        assert_eq!(zeny(&s), before + 5);
+        assert!(s.map.leave(1, rusthena_protocol::server::Vanish::LoggedOut).is_some());
+    });
+}
+
+#[test]
+fn knows_the_commands() {
+    let game = game(Ruleset::Renewal);
+    let rules = game.rules.as_ref().unwrap();
+    assert!(rules.at_commands.len() > 300, "{:?}", rules.at_commands);
 }

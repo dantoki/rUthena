@@ -7,7 +7,7 @@ use rusthena_common::config::StartItem;
 use rusthena_common::db::{Taken, novice};
 use rusthena_common::net::{PacketReader, PacketWriter, advertised_ip};
 use rusthena_common::sessions::Keys;
-use rusthena_common::{FIRST_PACKET, IDLE, Peer, Shared, now, password};
+use rusthena_common::{FIRST_PACKET, IDLE, Peer, Shared, date, now, password};
 use rusthena_map::{Person, Saved, Stack};
 use rusthena_protocol::Pos;
 use rusthena_protocol::client::{self, CharRequest, NewCharacter, Ticket, pin_digits};
@@ -109,7 +109,18 @@ async fn select_character(
         }
         match request {
             CharRequest::List => {
-                tx.send(server::char_list(&characters(shared, account_id).await?)).await?;
+                let characters = characters(shared, account_id).await?;
+                tx.send(server::char_list(&characters)).await?;
+                let mut banned = Vec::new();
+                for character in &characters {
+                    let until = shared.db.character_ban(character.id).await?;
+                    if until > now() {
+                        banned.push((character.id, format!("{}:{:02}", date(until), until % 60)));
+                    }
+                }
+                if !banned.is_empty() {
+                    tx.send([server::chars_banned(&banned)]).await?;
+                }
             }
             CharRequest::Create(new) => {
                 let answer = match create(shared, account_id, new).await? {
@@ -128,6 +139,10 @@ async fn select_character(
                     tx.send([server::char_refused()]).await?;
                     continue;
                 };
+                if shared.db.character_ban(chosen.id).await? > now() {
+                    tx.send([server::char_refused()]).await?;
+                    continue;
+                }
                 if !shared.sessions.select(account_id, connection, slot, chosen.id) {
                     bail!("account {account_id} was replaced by a newer login");
                 }
@@ -260,7 +275,8 @@ async fn create(shared: &Shared, account_id: u32, new: NewCharacter) -> anyhow::
 }
 
 fn starting_items(shared: &Shared) -> Vec<Option<Stack>> {
-    let items = &shared.world.game().data.items;
+    let game = shared.world.game();
+    let items = &game.data.items;
     let stack = |i: &StartItem| {
         let item = items.get(i.id)?;
         let worn = if i.worn { item.locations } else { 0 };

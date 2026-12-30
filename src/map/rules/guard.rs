@@ -58,12 +58,12 @@ fn land(ruleset: Ruleset) -> MutexGuard<'static, Option<Land>> {
         let mut data = GameData::load(&Source::new(ruleset, &upstream)).unwrap();
         let (oracle, errors) = rusthena_script::file::parse("oracle", ORACLE, &data.names);
         assert!(errors.is_empty(), "{errors:?}");
-        data.npcs.entries.extend(oracle);
+        Arc::get_mut(&mut data.npcs).unwrap().entries.extend(oracle);
         let mut cells = load_caches(&Source::new(ruleset, &upstream).map_caches()).unwrap();
         let mut cells: HashMap<_, _> =
             NAMES.iter().map(|n| ((*n).to_owned(), Arc::new(cells.remove(*n).unwrap()))).collect();
         cells.insert(NOWHERE.to_owned(), Arc::new(Cells::new(0, 0, vec![]).unwrap()));
-        let (npcs, setups) = Npcs::build(&data, |map| NAMES.contains(&map));
+        let (npcs, setups) = Npcs::build(&data, crate::npc::FIRST_ID, |map| NAMES.contains(&map));
         let maps = NAMES.map(|name| (name.to_owned(), MapInfo::new(0)));
         let mut land = Game::new(data, Rates::default(), npcs, HashMap::from(maps), Default::default());
         land.rules = game(ruleset).rules.clone();
@@ -76,7 +76,8 @@ impl Land {
     /// A server that finds this database and has just started.
     fn open(&mut self, database: Database) -> Realm {
         let game = Arc::get_mut(&mut self.game).expect("the last server has ended");
-        game.maps.values_mut().for_each(|m| *m = MapInfo::new(0));
+        let common = Arc::get_mut(&mut game.common).expect("only this game uses it");
+        common.maps.values_mut().for_each(|m| *m = MapInfo::new(0));
         let scene = |name: &str| {
             let setup = self.setups.get(name).cloned().unwrap_or_default();
             Scene::of(Map::new(name.into(), self.cells[name].clone(), self.game.clone(), setup))
@@ -960,21 +961,45 @@ fn clans(ruleset: Ruleset) {
     assert!(got.iter().any(|p| command(p) == COUNT && p[2] == 1) && got.iter().all(|p| command(p) != LEFT));
 }
 
+/// Clients play the effect of a new level whenever they are told their level.
+fn levels(ruleset: Ruleset) {
+    const LEVELS: [u16; 2] = [11, 55];
+    let mut r = Realm::new(ruleset);
+    r.join(0, 1, &[]);
+    let told = |r: &mut Realm| -> Vec<(u16, u32)> {
+        let all = r.heard(1, 0x00b0);
+        let all = all.iter().map(|p| (u16::from_le_bytes([p[2], p[3]]), long(p, 4)));
+        all.filter(|(what, _)| LEVELS.contains(what)).collect()
+    };
+    assert_eq!(told(&mut r), []);
+    r.travel(1);
+    assert!(!r.heard(1, 0x0091).is_empty() || r.scene_of(1) == 1);
+    r.travel(1);
+    assert_eq!(told(&mut r), []);
+    r.run(1, "BaseLevel += 1;");
+    assert_eq!(told(&mut r).len(), 1);
+    r.check();
+}
+
 /// Owners of channels on one map rule over those on another.
 fn owners(ruleset: Ruleset) {
     let mut r = Realm::new(ruleset);
-    r.join(0, 1, &[]);
+    // Only those who may do more can delete a channel.
+    let saved = Saved { group: crate::pc::ADMIN, ..Realm::new_player(1, &[]) };
+    r.enter(0, saved);
     r.join(1, 2, &[]);
     r.join(0, 3, &[]);
     let say = |text: &str| Packet::new(0x0096).text("#mine", 24).text(text, text.len() + 1).sized();
     let at = |r: &mut Realm, id: u32, text: &str| {
-        r.run(id, &format!("atcommand \"@channel {text}\";"));
+        let line = format!("Player{id} : @channel {text}");
+        r.send(id, Packet::new(0x00f3).text(&line, line.len() + 1).sized());
         r.check();
     };
     at(&mut r, 1, "create #mine");
     r.send(2, say("one"));
     r.wait(5000);
-    assert!(r.sees(1, "one"), "{}", r.story(2));
+    let story = r.story(1);
+    assert!(story.contains("one"), "{story}");
     r.send(3, say("two"));
     r.wait(5000);
     // Who does not own it can do nothing.
@@ -1059,6 +1084,7 @@ in_both! {
     emblems: emblems_renewal emblems_pre_renewal,
     invitations: invitations_renewal invitations_pre_renewal,
     clans: clans_renewal clans_pre_renewal,
+    levels: levels_renewal levels_pre_renewal,
     owners: owners_renewal owners_pre_renewal,
     oracles: oracles_renewal oracles_pre_renewal,
 }

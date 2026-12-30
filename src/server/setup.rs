@@ -100,6 +100,10 @@ fn fill(name: &str, mode: Mode, database: &str, public_ip: Option<Ipv4Addr>) -> 
     let text = |value: &str| toml::Value::from(value).to_string();
     let mode = mode.to_possible_value().context("this mode has no name")?;
     let mut values = vec![("name = ", text(name)), ("mode = ", text(mode.get_name())), ("database = ", text(database))];
+    if database == "memory" {
+        // A try with accounts everyone knows is only for this computer.
+        values.push(("listen = ", text("127.0.0.1")));
+    }
     values.extend(public_ip.map(|ip| ("# public_ip = ", text(&ip.to_string()))));
     let mut lines: Vec<String> = EXAMPLE.lines().skip_while(|l| !l.starts_with("name")).map(str::to_owned).collect();
     for (key, value) in values {
@@ -230,6 +234,7 @@ mod tests {
             (config.name.as_str(), config.mode, config.database.as_str(), config.public_ip),
             ("My \"RO\"", Mode::PreRenewal, "mysql://me:p%40ss%2Fw%22rd@db/x", Some(Ipv4Addr::new(203, 0, 113, 9)))
         );
-        Config::parse(&fill("a", Mode::Renewal, "memory", None).unwrap()).unwrap();
+        let tried = Config::parse(&fill("a", Mode::Renewal, "memory", None).unwrap()).unwrap();
+        assert!(tried.listen.is_loopback());
     }
 }

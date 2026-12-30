@@ -70,7 +70,7 @@ impl Mob {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Mobs {
     by_id: HashMap<u32, Arc<Mob>>,
     ids: HashMap<String, u32>,

@@ -34,6 +34,9 @@ fn an_update_is_checked_compared_and_can_be_undone() {
     for (ours, theirs) in [("conf/battle", ""), ("conf/msg_conf", ""), ("db", ""), ("npc", ""), ("rules", "src")] {
         copy(&project.join(ours), &rathena.join(if theirs.is_empty() { ours } else { theirs }));
     }
+    for file in ["atcommands.yml", "groups.yml", "motd.txt"] {
+        fs::copy(project.join("conf").join(file), rathena.join("conf").join(file)).unwrap();
+    }
     fs::copy(project.join("LICENSE"), rathena.join("LICENSE")).unwrap();
     let version = |name: &str| {
         fs::create_dir_all(rathena.join("rules")).unwrap();
@@ -45,6 +48,7 @@ fn an_update_is_checked_compared_and_can_be_undone() {
 
     import::run(&rathena, &target).unwrap();
     assert!(report().contains("Not compared"));
+    assert!(target.join("conf/groups.yml").is_file() && target.join("conf/motd.txt").is_file());
     for file in ["renewal.txt", "pre-renewal.txt", "commands.txt"] {
         let [made, ours] = [&target, &project]
             .map(|d| fs::read_to_string(d.join("rules/constants").join(file)).unwrap().replace('\r', ""));

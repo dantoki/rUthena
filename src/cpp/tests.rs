@@ -574,3 +574,143 @@ fn texts_can_be_written_behind_others() {
         sprintf(&out[2], \"%s%d\", \"ack\", 7); return strcmp(out, \"black7\") == 0 ? strlen(out) : -1;");
     assert_eq!(result.unwrap(), 6);
 }
+
+#[test]
+fn scans_texts_into_variables() {
+    let text = "struct place { int16 x; }; place at;
+        int32 f(int32 a) { char map[16] = \"\", who[24] = \"\"; int16 x = 0, y = 0; long big = 0; float part = 0;
+            int32 n = sscanf(\"prontera 150 20\", \"%15s %6hd %6hd\", map, &x, &y);
+            if (n != 3 || strcmp(map, \"prontera\") != 0 || x != 150 || y != 20) return 1;
+            if (sscanf(\"\", \"%d\", &a) != -1 || a != 9) return 2;
+            if (sscanf(\"7 Big Bob\", \"%hd %23[^\\n]\", &at.x, who) < 2 || at.x != 7 || strcmp(who, \"Big Bob\") != 0) return 3;
+            if (sscanf(\"xff 1.5\", \"x%16lx %f\", &(big), &part) != 2 || big != 255 || part * 2 != 3) return 4;
+            const char* message = who; while (*message && !ISSPACE(*message)) ++message;
+            if (strcmp(message, \" Bob\") != 0) return 5;
+            if (strcmp(map + 3, \"ntera\") != 0 || strlen(map + (x - 148)) != 6) return 6;
+            return atof(\"12.75x\") * 100; }";
+    let program = program(text);
+    let mut world = World { state: program.state(), ..World::default() };
+    assert_eq!(program.call(&mut world, "f", &mut [Value::Int(9)]).unwrap(), Value::Int(1275));
+}
+
+#[test]
+fn chooses_by_the_kind_of_argument() {
+    let text = "struct item { int32 a; }; struct item_data { int32 b; };
+        struct db { int32 x; int32 link(struct item& it, std::shared_ptr<item_data>& data) { return it.a * 100 + data->b; }
+            int32 link(std::shared_ptr<item_data>& data) { struct item it = {}; it.a = 7; return this->link(it, data); }
+            int32 link(struct item& it) { std::shared_ptr<item_data> d = std::make_shared<item_data>(); d->b = 3; return link(it, d); } };
+        int32 f(int32 a) { db all; struct item it = {}; it.a = a; std::shared_ptr<item_data> d = std::make_shared<item_data>(); d->b = 5;
+            return all.link(it) * 1000 + all.link(d); }";
+    let program = program(text);
+    let mut world = World { state: program.state(), ..World::default() };
+    assert_eq!(program.call(&mut world, "f", &mut [Value::Int(9)]).unwrap(), Value::Int(903_705));
+}
+
+#[test]
+fn functions_wait_in_tables() {
+    let text = "#define DEF(x) { #x, do_ ## x, nullptr, 3 }
+        typedef int32 (*Doer)(const int32 a, const char* text);
+        typedef struct Info Info;
+        struct Info { char name[50]; Doer func; char* rights; uint8 limits; };
+        static int32 do_it(const int32 a, const char* text) { return a * 2 + strlen(text); }
+        Info* kept;
+        void fill() {
+            Info all[] = { DEF(it), };
+            Info* one;
+            CREATE(one, Info, 1);
+            safestrncpy(one->name, all[0].name, sizeof(one->name));
+            one->func = all[0].func;
+            one->limits = all[0].limits;
+            kept = one;
+        }
+        int32 f(int32 a) { fill(); Info* info; info = kept; if ((info->func(a, info->name) != 0)) return info->func(a, info->name); return -1; }".replace('\r', "");
+    let program = program(&text);
+    let mut world = World { state: program.state(), ..World::default() };
+    assert_eq!(program.call(&mut world, "f", &mut [Value::Int(9)]).unwrap(), Value::Int(20));
+}
+
+#[test]
+fn sorts_like_in_c() {
+    let text = "struct item { int32 a; };
+        int32 by_number(const void* a, const void* b) { return (*(uint32*)a - *(uint32*)b); }
+        int32 by_item(const void* a, const void* b) { struct item* x = (struct item*)a; struct item* y = (struct item*)b; return y->a - x->a; }
+        int32 f(int32 a) {
+            uint32* list; CREATE(list, uint32, 4); list[0] = a; list[1] = 4; list[2] = 1; list[3] = 2;
+            qsort(list, 3, sizeof(uint32), by_number);
+            struct item all[2]; all[0].a = 3; all[1].a = 5;
+            qsort(all, 2, sizeof(struct item), by_item);
+            std::vector<uint16> back; back.push_back(7); back.push_back(8);
+            std::sort(back.rbegin(), back.rend());
+            char name[20] = {0}; const char* end = strchr(\"ab:c\", ':');
+            name[0] = 'x';
+            return ((((list[0] * 10 + list[1]) * 10 + list[2]) * 10 + list[3]) * 10 + all[0].a) * 100 + back[0] * 10 + strlen(name);
+        }";
+    let program = program(text);
+    let mut world = World { state: program.state(), ..World::default() };
+    assert_eq!(program.call(&mut world, "f", &mut [Value::Int(9)]).unwrap(), Value::Int(1_492_581));
+}
+
+#[test]
+fn only_safe_copies_keep_room_for_the_end() {
+    let result = run("char a[8], b[8], c[8]; strncpy(a, \"abcdef\", 3); safestrncpy(b, \"abcdef\", 3); strcpy(c, \"x\");
+        strncat(c, \"abcdef\", 2); strcat(c, a);
+        return strcmp(a, \"abc\") == 0 && strcmp(b, \"ab\") == 0 && strcmp(c, \"xababc\") == 0 ? safestrnlen(\"abcdef\", 4) : -1;");
+    assert_eq!(result.unwrap(), 4);
+}
+
+#[test]
+fn text_is_trimmed_in_place() {
+    let text = "char* trim(char* str) {
+            size_t start; size_t end;
+            for( start = 0; str[start] && ISSPACE(str[start]); ++start )
+                ;
+            for( end = strlen(str); start < end && str[end-1] && ISSPACE(str[end-1]); --end )
+                ;
+            if( start == end ) *str = '\\0';
+            else { str[end] = '\\0'; memmove(str,str+start,end-start+1); }
+            return str;
+        }
+        int f(int n) {
+            char a[24]; char b[24];
+            safestrncpy(a, n ? \"  Smoke \" : \"Smoke\", 24); trim(a); safestrncpy(b, a, 24); trim(b);
+            return strcmp(b, \"Smoke\") == 0 ? strlen(b) : -1;
+        }";
+    let program = program(text);
+    for padded in [0, 1] {
+        let mut world = World { state: program.state(), ..World::default() };
+        assert_eq!(program.call(&mut world, "f", &mut [Value::Int(padded)]).unwrap(), Value::Int(5));
+    }
+}
+
+#[test]
+fn letters_with_a_backslash() {
+    let result = run("char a[8]; safestrncpy(a, \"Heroes\", 8);
+        return '\\r' * 1000 + '\\t' * 100 + (stristr(a, \"RO\") != nullptr) * 10 + (stristr(a, \"x\") != nullptr);");
+    assert_eq!(result.unwrap(), 13_910);
+}
+
+/// Bytes that are set fill numbers and enums the way they do in memory.
+#[test]
+fn memory_is_set_to_a_value() {
+    for (code, wanted) in [
+        ("int16 v[4]; memset(v, -1, sizeof(v)); return v[0] + v[3];", -2),
+        (
+            "int32 v[4] = { 1, 2, 3, 4 }; memset(v, 0, 2 * sizeof(int32)); return v[0] + v[1] * 10 + v[2] * 100 + v[3] * 1000;",
+            4300,
+        ),
+        ("uint8 v[4]; memset(v, 7, 2); return v[0] + v[1] + v[2];", 14),
+        ("return strtol(\"0x1F\", nullptr, 16) + strtol(\"0x81\", nullptr, 0) + strtol(\"-5\", nullptr, 10);", 155),
+        ("return strtol(\"017\", nullptr, 0) + strtoul(\"ff\", nullptr, 16) + strtol(\"x\", nullptr, 0);", 270),
+        (
+            "point a, b; a.x = 1; a.y = 2; b.x = 3; b.y = 4; std::swap(a, b); return a.x * 1000 + a.y * 100 + b.x * 10 + b.y;",
+            3412,
+        ),
+        ("std::string s = \"a#b#\"; return s.find('#', 2) * 10 + s.find('#');", 31),
+        ("char t[32]; sprintf(t, \"%+d %03d %x\", 5, -5, -1); return strcmp(t, \"+5 -05 ffffffff\") == 0;", 1),
+        ("return log10(1000) + 0.5;", 3),
+        ("unsigned char v[][7] = { \"Small\", \"Big\" }; return strcmp((char*)v[1], \"Big\") * 10 + strlen(v[0]);", 5),
+        ("unsigned char v[3] = { 1, 2, 3 }; return v[0] + v[2];", 4),
+    ] {
+        assert_eq!(run(code).unwrap(), wanted, "{code}");
+    }
+}

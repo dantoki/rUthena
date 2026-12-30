@@ -40,7 +40,14 @@
 #define INT64_MIN (-9223372036854775807)
 class YamlDatabase { void loadingFinished() {} };
 class TypesafeYamlDatabase : public YamlDatabase { std::unordered_map<int64, void*> data; };
-class TypesafeCachedYamlDatabase : public TypesafeYamlDatabase {};
+class TypesafeCachedYamlDatabase : public TypesafeYamlDatabase {
+	std::vector<void*> getCache() {
+		std::vector<void*> cache;
+		for (auto& it : data)
+			cache.push_back(it.second);
+		return cache;
+	}
+};
 class FreeBlockLock {};
 // One entry of a YAML file, with its name first.
 class NodeRef {
@@ -49,6 +56,7 @@ class NodeRef {
 	bool sequence;
 	std::vector<NodeRef> data;
 	std::string& key() { return name; }
+	std::vector<NodeRef>& children() { return data; }
 	std::string& val() { return value; }
 	bool is_seq() { return sequence; }
 	bool has_children() { return !data.empty(); }

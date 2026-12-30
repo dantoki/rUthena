@@ -17,10 +17,13 @@ use rusthena_map::rules::update;
 
 use report::{Report, Version};
 
-/// What an import replaces, and where it is in rAthena. The rest of `conf`
-/// belongs to the server's owner.
-const PARTS: [(&str, &str); 5] = [
+/// Folders and files an import replaces, and where they are in rAthena. The
+/// rest of `conf` belongs to the server's owner.
+const PARTS: [(&str, &str); 8] = [
+    ("conf/atcommands.yml", "conf/atcommands.yml"),
     ("conf/battle", "conf/battle"),
+    ("conf/groups.yml", "conf/groups.yml"),
+    ("conf/motd.txt", "conf/motd.txt"),
     ("conf/msg_conf", "conf/msg_conf"),
     ("db", "db"),
     ("npc", "npc"),
@@ -112,7 +115,7 @@ pub fn finish(root: &Path) -> anyhow::Result<()> {
     }
     for (part, _) in PARTS {
         let (fresh, live) = (ready.join(part), root.join(part));
-        if fresh.is_dir() {
+        if fresh.exists() {
             if live.exists() {
                 rename(&live, &replaced.join(part))?;
             }
@@ -209,11 +212,13 @@ fn prepare(rathena: &Path, places: &Places) -> anyhow::Result<Report> {
     println!("Copying {}", rathena.display());
     for (part, theirs) in PARTS {
         // A folder that was imported before is as good as rAthena's.
-        let from = if rathena.join(theirs).is_dir() { rathena.join(theirs) } else { rathena.join(part) };
+        let from = if rathena.join(theirs).exists() { rathena.join(theirs) } else { rathena.join(part) };
         if part == "rules" {
             for folder in RULES {
                 copy(&from.join(folder), &fresh.join(part).join(folder))?;
             }
+        } else if from.is_file() {
+            copy_file(&from, &fresh.join(part))?;
         } else {
             copy(&from, &fresh.join(part))?;
         }
@@ -300,8 +305,12 @@ fn copy_file(from: &Path, to: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// All files in a folder that may not exist, as `db/re/item_db.yml`.
+/// All files in a folder that may not exist, as `db/re/item_db.yml`, or the
+/// file itself.
 fn files(root: &Path, folder: &str) -> anyhow::Result<Vec<String>> {
+    if root.join(folder).is_file() {
+        return Ok(vec![folder.to_owned()]);
+    }
     let mut out = Vec::new();
     let mut folders = vec![folder.to_owned()];
     while let Some(folder) = folders.pop() {

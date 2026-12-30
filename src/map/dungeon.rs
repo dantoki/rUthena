@@ -31,6 +31,7 @@ pub enum End {
 }
 
 /// What a map is copied from.
+#[derive(Clone)]
 pub(crate) struct Template {
     pub cells: Arc<Cells>,
     pub npcs: Vec<Arc<Npc>>,
@@ -125,18 +126,18 @@ impl Dungeon {
     }
 
     /// What its map starts with.
-    pub fn setup(&self, place: &Place, templates: &HashMap<String, Template>) -> Option<(Arc<Cells>, Setup)> {
-        let template = templates.get(&place.source)?;
+    pub fn setup(&self, place: &Place, all: &Dungeons) -> Option<(Arc<Cells>, Setup)> {
+        let template = all.template(&place.source)?;
         let npcs = self.npcs.values().filter(|n| n.map == place.name).cloned().collect();
-        let flags = if self.flags { template.flags.clone() } else { HashMap::new() };
-        Some((template.cells.clone(), Setup { npcs, spawns: Vec::new(), flags }))
+        let flags = if self.flags { template.flags } else { HashMap::new() };
+        Some((template.cells, Setup { npcs, spawns: Vec::new(), flags }))
     }
 }
 
 /// All instances that run.
 #[derive(Default)]
 pub(crate) struct Dungeons {
-    pub templates: HashMap<String, Template>,
+    templates: RwLock<HashMap<String, Template>>,
     live: RwLock<HashMap<u32, Arc<Dungeon>>>,
     /// The instances that changed, in turn, for maps to follow.
     changed: Mutex<Vec<u32>>,
@@ -158,6 +159,14 @@ pub(crate) fn copy_name(id: u32, npc: u32) -> String {
 impl Dungeons {
     /// Map numbers have four digits in the names of copies.
     const LAST_MAP: u32 = 9_998;
+
+    pub fn template(&self, map: &str) -> Option<Template> {
+        self.templates.read().unwrap_or_else(PoisonError::into_inner).get(map).cloned()
+    }
+
+    pub fn change_templates(&self, act: impl FnOnce(&mut HashMap<String, Template>)) {
+        act(&mut self.templates.write().unwrap_or_else(PoisonError::into_inner));
+    }
 
     pub fn find(&self, id: u32) -> Option<Arc<Dungeon>> {
         self.live.read().unwrap_or_else(PoisonError::into_inner).get(&id).cloned()
@@ -225,12 +234,13 @@ impl Dungeons {
     ) -> Result<Arc<Dungeon>, i64> {
         const EXISTS: i64 = -3;
         const FULL: i64 = -4;
+        let templates = self.templates.read().unwrap_or_else(PoisonError::into_inner);
         let mut live = self.live.write().unwrap_or_else(PoisonError::into_inner);
         let same = |d: &&Arc<Dungeon>| d.mode == order.mode && d.owner == order.owner && !d.is_ending();
         if order.mode != mode::NONE && live.values().any(|d| same(&d)) {
             return Err(EXISTS);
         }
-        if order.maps.is_empty() || order.maps.iter().any(|m| !self.templates.contains_key(m)) {
+        if order.maps.is_empty() || order.maps.iter().any(|m| !templates.contains_key(m)) {
             return Err(FULL);
         }
         let taken: HashSet<u16> = live.values().flat_map(|d| &d.places).map(|p| p.number).collect();
@@ -258,23 +268,21 @@ impl Dungeons {
             .collect();
         let mut npcs = BTreeMap::new();
         for place in places.iter().filter(|_| order.npcs) {
-            for npc in &self.templates[&place.source].npcs {
+            for npc in &templates[&place.source].npcs {
                 let copy = Npc {
                     id: new_id(),
                     name: copy_name(id, npc.id),
                     map: place.name.clone(),
                     instance: id,
                     kind: match &npc.kind {
-                        Kind::Script(program) => Kind::Script(program.clone()),
-                        Kind::Shop(shop) => Kind::Shop(shop.clone()),
                         // Those between maps of the instance stay inside.
                         Kind::Portal { map, to } => {
                             let inside = places.iter().find(|p| p.source == *map).map(|p| p.name.clone());
                             Kind::Portal { map: inside.unwrap_or_else(|| map.clone()), to: *to }
                         }
+                        other => other.clone(),
                     },
-                    shown: npc.shown.clone(),
-                    ..**npc
+                    ..(**npc).clone()
                 };
                 npcs.insert(npc.id, Arc::new(copy));
             }
@@ -321,7 +329,7 @@ mod tests {
         let templates = HashMap::from([("a".to_owned(), template)]);
         // Only three numbers are left.
         let numbers = HashMap::from([("a".to_owned(), Dungeons::LAST_MAP as u16 - 3)]);
-        (Dungeons { templates, ..Dungeons::default() }, numbers)
+        (Dungeons { templates: RwLock::new(templates), ..Dungeons::default() }, numbers)
     }
 
     #[test]
