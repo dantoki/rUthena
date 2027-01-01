@@ -128,6 +128,7 @@ it. `rusthena check` tells you what is wrong before you do.
 |---|---|
 | Rates, ports, Renewal or pre-Renewal, start map and items | `conf/rusthena.toml` |
 | Battle settings | `conf/import/battle_conf.txt` |
+| Settings that rAthena does not have, all off at first | `conf/battle/rustemu.conf` |
 | Who may use which `@command` | `conf/groups.yml` |
 | Items, monsters, skills and other tables | The file of that name in `db/import`: only your own entries |
 | NPCs | A script in `npc/custom`, with a line in `npc/scripts_custom.conf` |

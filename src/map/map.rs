@@ -376,6 +376,7 @@ impl Map {
         player.touching = None;
         player.shop = None;
         player.cloaks.clear();
+        player.asleep.iter_mut().for_each(|running| running.dialogue = false);
         // The client closes its windows when the map changes.
         if let Some(running) = &mut player.script {
             running.dialogue = false;
@@ -750,6 +751,7 @@ impl Map {
         self.update_sight(id, from, to, now);
         self.show_things(id, Some(from), to);
         self.stepped(id, from);
+        self.mind_devotion(id);
         if self.touch(id) {
             return;
         }
@@ -768,6 +770,7 @@ impl Map {
         let speed = player.saved.character.speed;
         if let (Some(next), Some(walk)) = (next, player.walk.as_mut()) {
             walk.due = now + step_time(speed, next);
+            self.act_on_step(id);
             return;
         }
         player.walk = None;
@@ -775,8 +778,11 @@ impl Map {
             && let Some(free) = self.free_neighbour(to)
             && let Some(path) = paths.walk(&self.cells, to, free)
         {
+            // What the player wanted waits for this step too.
             self.start_walk(id, path, free, now);
+            return;
         }
+        self.act_on_step(id);
     }
 
     /// Shoves a player in a direction until something is in the way.
@@ -853,7 +859,8 @@ impl Map {
         let Some(player) = self.players.get_mut(&id) else {
             return false;
         };
-        if player.touching.replace(npc.id) == Some(npc.id) || player.script.is_some() {
+        // Somebody who is busy gets the event afterwards.
+        if player.touching.replace(npc.id) == Some(npc.id) {
             return false;
         }
         let Some(label) = label else {
@@ -1123,6 +1130,7 @@ impl Map {
                 let hit = |m: &&Monster| event.is_none() || m.event == event;
                 let ids: Vec<u32> = self.monsters.values().filter(hit).map(|m| m.id).collect();
                 for id in ids {
+                    self.end_slaves(id);
                     self.remove_monster(id, Vanish::Died, now);
                 }
             }

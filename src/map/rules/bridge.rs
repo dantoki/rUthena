@@ -131,6 +131,30 @@ impl Map {
         self.adopt(id, unit);
     }
 
+    /// What a monster does as soon as it appears, such as calling its guards.
+    pub(crate) fn spawned(&mut self, id: u32, class: u32) {
+        let casts = match self.engine.casts_on_spawn.get(&class) {
+            Some(casts) => *casts,
+            None => {
+                let casts = self.rule("host_casts_on_spawn", &mut [Value::Int(class.into())]).truth();
+                self.engine.casts_on_spawn.insert(class, casts);
+                casts
+            }
+        };
+        let ground = self.engine.kinds.ground;
+        if casts || self.engine.things.values().any(|t| t.kind & ground != 0) {
+            self.unit_rule("host_spawned", id, &[]);
+        }
+    }
+
+    /// The guards of a monster go when a script removes it.
+    pub(crate) fn end_slaves(&mut self, id: u32) {
+        let Some(unit) = self.engine.units.get(&id).map(|u| u.object) else { return };
+        if self.monsters.contains_key(&id) && self.int(unit, "can_summon") != 0 {
+            self.unit_rule("mob_deleteslave", id, &[]);
+        }
+    }
+
     /// Ends what the rules know of a monster that the map removes.
     pub(crate) fn forget_monster(&mut self, id: u32) {
         if self.engine.units.remove(&id).is_some() {

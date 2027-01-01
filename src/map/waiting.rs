@@ -90,7 +90,7 @@ impl Map {
         for (due, _) in self.sleeping.iter_mut().filter(|(_, running)| running.npc.id == npc) {
             *due = 0;
         }
-        for running in self.players.values_mut().filter_map(|p| p.script.as_mut()).filter(|r| r.npc.id == npc) {
+        for running in self.players.values_mut().flat_map(|p| &mut p.asleep).filter(|r| r.npc.id == npc) {
             if let Wait::Until { due, bar: false } = &mut running.wait {
                 *due = 0;
             }

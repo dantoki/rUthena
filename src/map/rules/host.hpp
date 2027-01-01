@@ -285,6 +285,11 @@ const char* mapindex_getmapname_ext(const char* name, char* output) {
 	return dest;
 }
 bool host_npc_near(int32 x, int32 y, int32 range);
+// Whether a cell of a skill has nothing to do now: engine.rs.
+bool host_ground_idle(skill_unit* unit, t_tick tick);
+// Whether a skill leaves somebody alone now, and until when it does.
+bool host_ground_spares(skill_unit* unit, block_list* target, t_tick tick);
+void host_ground_spare(skill_unit* unit, block_list* target, t_tick until);
 bool npc_isnear(block_list* bl) {
 	int32 range = battle_config.min_npc_vendchat_distance;
 	return range > 0 && host_npc_near(bl->x, bl->y, range);
@@ -1061,6 +1066,22 @@ mob_data* host_monster(int32 mob_id, int32 m, int32 x, int32 y, int32 level) {
 	md->prev = md;
 	return md;
 }
+bool host_casts_on_spawn(int32 mob_id) {
+	std::shared_ptr<s_mob_db> db = mob_db.find(mob_id);
+	if (db == nullptr)
+		return false;
+	for (const auto& skill : db->skill) {
+		if (skill->cond1 == MSC_SPAWN)
+			return true;
+	}
+	return false;
+}
+// The end of mob_spawn, once everybody around can see the monster.
+void host_spawned(mob_data* md) {
+	t_tick tick = gettick();
+	skill_unit_move(md, tick, 1);
+	mobskill_use(md, tick, MSC_SPAWN);
+}
 // Shows a player something that came into view, or hides what left it.
 void host_see(map_session_data* sd, block_list* bl, bool visible) {
 	if (visible) {
@@ -1579,13 +1600,18 @@ void host_arrive(map_session_data* sd, bool first) {
 		host_clan_in(sd, first ? 2 : 0);
 	sd->instance_id = host_instance_of(IM_CHAR, sd->status.char_id);
 	clif_instance_info(*sd);
-	clif_partyinvitationstate(*sd);
-	clif_equipcheckbox(*sd);
-	clif_pet_autofeed_status(sd, false);
+	bool notices = first || !battle_config.hide_map_change_notices;
+	if (notices) {
+		clif_partyinvitationstate(*sd);
+		clif_equipcheckbox(*sd);
+		clif_pet_autofeed_status(sd, false);
+	}
 	pc_show_questinfo_reinit(sd);
 	pc_show_questinfo(sd);
-	clif_configuration(sd, CONFIG_CALL, sd->status.disable_call);
-	clif_configuration(sd, CONFIG_DISABLE_SHOWCOSTUMES, sd->status.disable_showcostumes);
+	if (notices) {
+		clif_configuration(sd, CONFIG_CALL, sd->status.disable_call);
+		clif_configuration(sd, CONFIG_DISABLE_SHOWCOSTUMES, sd->status.disable_showcostumes);
+	}
 	clif_reputation_list(*sd);
 	if (night_flag && mapdata->getMapFlag(MF_NIGHTENABLED)) {
 		sd->state.night = 1;
@@ -1602,7 +1628,7 @@ void host_arrive(map_session_data* sd, bool first) {
 	map_iwall_get(sd);
 	if (channel_config.map_tmpl.name[0] && (channel_config.map_tmpl.opt & CHAN_OPT_AUTOJOIN) && !mapdata->instance_id && !mapdata->getMapFlag(MF_NOMAPCHANNELAUTOJOIN))
 		channel_mjoin(sd);
-	if (sd->guild && (battle_config.guild_notice_changemap > 0 || first))
+	if (sd->guild && (first || (notices && battle_config.guild_notice_changemap > 0)))
 		clif_guild_notice(*sd);
 	mail_clear(sd);
 	if (sd->guild && sd->state.gmaster_flag) {

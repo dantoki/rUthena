@@ -173,7 +173,8 @@ impl Map {
     ) -> u32 {
         let id = id.unwrap_or_else(|| self.game.new_id());
         const EMPERIUM: u32 = 1288;
-        let emperium = mob.id == EMPERIUM;
+        let class = mob.id;
+        let emperium = class == EMPERIUM;
         self.put_new_monster(id, mob, name, level, pos, event, spawn, now);
         if emperium && self.has_rules() {
             // Players see at once whose it is.
@@ -181,6 +182,9 @@ impl Map {
         }
         if let Some(monster) = self.monsters.get(&id) {
             self.show(pos, 0, &monster.look(now, true));
+        }
+        if self.has_rules() {
+            self.spawned(id, class);
         }
         id
     }

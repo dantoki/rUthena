@@ -650,6 +650,22 @@ impl Host for Map {
                 self.tell_stock(unit);
                 Value::Null
             }
+            GroundSpares => {
+                let (unit, target, now) = (object(args, 0)?, object(args, 1)?, int(2)?);
+                let key = (self.ground_group(unit), self.id_of(target));
+                self.engine.spared.get(&key).is_some_and(|until| now < *until).into()
+            }
+            GroundSpare => {
+                let (unit, target, until) = (object(args, 0)?, object(args, 1)?, int(2)?);
+                let key = (self.ground_group(unit), self.id_of(target));
+                self.engine.spared.insert(key, until);
+                Value::Null
+            }
+            GroundIdle => {
+                let unit = object(args, 0)?;
+                let now = int(1)?;
+                self.ground_idle(unit, now).into()
+            }
             NpcNear => {
                 let (at, range) =
                     (rusthena_protocol::Pos::new(int(0)? as u16, int(1)? as u16), int(2)?.clamp(0, 64) as u16);

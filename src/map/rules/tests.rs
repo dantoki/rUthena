@@ -138,7 +138,7 @@ pub(super) fn is_ours(problem: &str) -> bool {
 
 impl Scene {
     /// What could keep a unit from using skills.
-    fn why_quiet(&mut self, id: u32) -> String {
+    pub fn why_quiet(&mut self, id: u32) -> String {
         let Some(unit) = self.map.unit(id) else { return "is gone".into() };
         let mut found = format!("now {}", self.now);
         for (part, names) in [
@@ -200,6 +200,166 @@ fn attacks(ruleset: Ruleset) {
     println!("bash {:?}", ids(&mut rx));
     assert!(!s.map.monsters.contains_key(&poring));
     assert!(s.player(1).saved.character.sp < sp);
+}
+
+/// The client walks to a monster by itself and asks once for the blow, when
+/// it is close but the server still sees the player walking.
+fn attacks_on_the_way(ruleset: Ruleset) {
+    for (skill, ms) in [0, BASH].into_iter().flat_map(|skill| [300, 450, 600, 700].map(|ms| (skill, ms))) {
+        let mut s = Scene::new(ruleset);
+        let mut rx = s.join(1, SWORDMAN, Pos::new(50, 50), &[(1, 9), (BASH, 10)]);
+        let poring = s.monster(PORING, Pos::new(56, 50));
+        s.map.monsters.get_mut(&poring).unwrap().move_ready = u64::MAX;
+        s.request(1, MapRequest::Walk(Pos::new(55, 50)));
+        s.wait(ms);
+        assert!(s.player(1).walk.is_some());
+        all(&mut rx);
+        s.request(
+            1,
+            if skill == 0 { MapRequest::Attack { target: poring, repeat: false } } else { skill_on(skill, 10, poring) },
+        );
+        s.wait(2000);
+        s.check();
+        let hurt = s.map.monsters.get(&poring).is_none_or(|m| m.hp < m.max_hp);
+        assert!(hurt, "skill {skill} asked for after {ms} ms: {:?}", ids(&mut rx));
+    }
+}
+
+/// Skills on the ground hit again and again, and their cells end.
+/// Guards come and go with their master.
+fn guards_come_along(ruleset: Ruleset) {
+    const MASTERING: u32 = 1090;
+    const PORING: u32 = 1002;
+    let mut s = Scene::new(ruleset);
+    let _rx = s.join(1, 0, Pos::new(20, 20), &[]);
+    let porings = |s: &Scene| s.map.monsters.values().filter(|m| m.mob.id == PORING).count();
+    s.monster(PORING, Pos::new(40, 40));
+    assert_eq!(porings(&s), 1);
+    s.monster(MASTERING, Pos::new(50, 50));
+    s.wait(100);
+    assert_eq!(porings(&s), 11);
+    let master = *s.map.monsters.iter().find(|(_, m)| m.mob.id == MASTERING).unwrap().0;
+    s.map.end_slaves(master);
+    s.wait(100);
+    assert_eq!(porings(&s), 1);
+    s.map.order(crate::map::Order::KillMonsters { event: None }, s.now);
+    assert!(s.map.monsters.is_empty());
+    s.check();
+}
+
+#[test]
+fn guards_come_along_renewal() {
+    guards_come_along(Ruleset::Renewal);
+}
+
+#[test]
+fn guards_come_along_pre_renewal() {
+    guards_come_along(Ruleset::PreRenewal);
+}
+
+fn ground_skills(ruleset: Ruleset) {
+    const WIZARD: u16 = 9;
+    const CRUSADER: u16 = 14;
+    const FIRE_WALL: u16 = 18;
+    const STORM_GUST: u16 = 89;
+    const GRAND_CROSS: u16 = 254;
+    const SCORPION: u32 = 1001;
+    let program = Scene::new(ruleset).map.program().unwrap();
+    for name in super::engine::RESTLESS_CELLS.iter().chain(&super::engine::RESTLESS_SKILLS) {
+        assert!(program.constant(name).is_some(), "{name}");
+    }
+    for (job, skill, level) in [(WIZARD, FIRE_WALL, 5), (WIZARD, STORM_GUST, 10), (CRUSADER, GRAND_CROSS, 10)] {
+        let mut s = Scene::new(ruleset);
+        let _rx = s.join(1, job, Pos::new(50, 50), &[(skill, level as u8)]);
+        // The wall stands beside the place that was asked for.
+        let at = if skill == GRAND_CROSS { Pos::new(51, 50) } else { Pos::new(54, 50) };
+        let monster = s.monster(SCORPION, at);
+        s.map.monsters.get_mut(&monster).unwrap().move_ready = u64::MAX;
+        let how = [Value::Int(skill.into()), Value::Int(level.into())];
+        if skill == GRAND_CROSS {
+            s.map.unit_rule("unit_skilluse_id", 1, &[Value::Int(1), how[0], how[1]]);
+        } else {
+            s.map.unit_rule(
+                "unit_skilluse_pos",
+                1,
+                &[Value::Int(at.x.into()), Value::Int(at.y.into()), how[0], how[1]],
+            );
+        }
+        let (mut most, mut hits, mut hp) = (0, 0, s.map.monsters[&monster].hp);
+        for _ in 0..350 {
+            s.wait(100);
+            let kind = s.map.engine.kinds.ground;
+            let cells = s.map.engine.things.values().filter(|t| t.kind & kind != 0).count();
+            most = most.max(cells);
+            let left = s.map.monsters.get(&monster).map_or(0, |m| m.hp);
+            hits += u32::from(left < hp);
+            hp = left;
+            if most > 0 && cells == 0 {
+                break;
+            }
+        }
+        s.check();
+        let cells = s.map.engine.things.len();
+        assert!(most > 0 && cells == 0, "skill {skill}: {most} cells, {cells} left, {}", s.why_quiet(1));
+        assert!(hits > 0, "skill {skill} never hit");
+    }
+}
+
+#[test]
+fn ground_skills_renewal() {
+    on_map_thread(|| ground_skills(Ruleset::Renewal));
+}
+
+#[test]
+fn ground_skills_pre_renewal() {
+    on_map_thread(|| ground_skills(Ruleset::PreRenewal));
+}
+
+/// How long the map takes when a crowd casts Storm Gust:
+/// `cargo test --release -p rusthena-map storm_cost -- --ignored --nocapture`
+#[test]
+#[ignore = "measures"]
+fn storm_cost() {
+    on_map_thread(|| {
+        for (casters, monsters) in [(0u32, 60u16), (5, 0), (5, 60), (20, 0), (20, 60)] {
+            let mut s = Scene::new(Ruleset::PreRenewal);
+            let mut screens: Vec<Packets> = Vec::new();
+            for id in 1..=20 {
+                screens.push(s.join(id, 9, Pos::new(40 + id as u16 % 5 * 4, 40 + id as u16 / 5 * 4), &[(89, 10)]));
+            }
+            for i in 0..monsters {
+                s.monster(1015, Pos::new(40 + i % 8 * 2, 40 + i / 8 * 2));
+            }
+            for id in 1..=casters {
+                let how = [48, 48, 89, 10].map(Value::Int);
+                s.map.unit_rule("unit_skilluse_pos", id, &how);
+            }
+            let mut spent = Vec::new();
+            for _ in 0..180 {
+                s.now += 100;
+                let begun = std::time::Instant::now();
+                s.map.tick(s.now, &mut s.paths);
+                spent.push(begun.elapsed().as_micros() as u64);
+                screens.iter_mut().for_each(|rx| drop(all(rx)));
+            }
+            let busiest = spent[100..160].iter().sum::<u64>() / 60;
+            spent.sort_unstable();
+            println!(
+                "{casters} storms, {monsters} monsters: worst {} us, 90% {} us, mean {busiest} us",
+                spent[179], spent[162]
+            );
+        }
+    });
+}
+
+#[test]
+fn attacks_on_the_way_renewal() {
+    on_map_thread(|| attacks_on_the_way(Ruleset::Renewal));
+}
+
+#[test]
+fn attacks_on_the_way_pre_renewal() {
+    on_map_thread(|| attacks_on_the_way(Ruleset::PreRenewal));
 }
 
 #[test]

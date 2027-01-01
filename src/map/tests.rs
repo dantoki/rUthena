@@ -449,6 +449,56 @@ mod scripts {
         assert_eq!(game.temp_vars().get(VarRef::named("$@ticks", 0, 0)), Value::Int(3));
     }
 
+    /// As in rAthena, `sleep2` lets the player go on with everything else.
+    #[test]
+    fn a_sleeping_script_does_not_hold_the_player() {
+        let text = "a,50,50,4\tscript\tSleeper\t100,{\n\tsleep2 3000;\n\tslept++;\n\tmes \"awake\";\n\tclose;\n}\n\
+                    a,56,50,4\tscript\tTrap\t-1,1,1,{\n\tend;\nOnTouch:\n\ttouched++;\n\tend;\n}\n\
+                    a,54,52,4\tscript\tTalker\t100,{\n\tmes \"one\";\n\tnext;\n\tmes \"two\";\n\tclose;\n}\n";
+        let mut scene = Scene::with(text);
+        let mut rx = scene.join(1, Pos::new(51, 50));
+        let sleeper = scene.talk(1, "Sleeper");
+        scene.walk(1, 55, 50);
+        scene.wait(1500);
+        assert_eq!(scene.pos(1), Pos::new(55, 50), "walks while the script sleeps");
+        assert_eq!((scene.var(1, "touched"), scene.var(1, "slept")), (1, 0));
+        // It wakes up in the middle of another conversation, which goes on after it.
+        let talker = scene.talk(1, "Talker");
+        assert_eq!(dialogue(&mut rx), ["one", "next"]);
+        scene.wait(2000);
+        assert_eq!(scene.var(1, "slept"), 1);
+        assert_eq!(dialogue(&mut rx), ["awake", "close"]);
+        scene.request(1, MapRequest::NpcClose { id: sleeper });
+        scene.wait(100);
+        scene.request(1, MapRequest::NpcNext { id: talker });
+        assert_eq!(dialogue(&mut rx), ["two", "close"]);
+        scene.request(1, MapRequest::NpcClose { id: talker });
+        assert!(scene.player(1).script.is_none() && scene.player(1).asleep.is_empty());
+    }
+
+    /// Somebody moved into a touch area in the middle of a conversation gets
+    /// the event after it, if still there.
+    #[test]
+    fn touching_waits_for_the_conversation() {
+        let text = "a,50,50,4\tscript\tTalker\t100,{\n\tmes \"one\";\n\tclose;\n}\n\
+                    a,56,50,4\tscript\tTrap\t-1,1,1,{\n\tend;\nOnTouch:\n\ttouched++;\n\tend;\n}\n";
+        for (stays, touched) in [(true, 1), (false, 0)] {
+            let mut scene = Scene::with(text);
+            scene.join(1, Pos::new(51, 50));
+            let talker = scene.talk(1, "Talker");
+            scene.player(1).saved.pos = Pos::new(56, 50);
+            scene.map.touch(1);
+            scene.wait(100);
+            assert_eq!(scene.var(1, "touched"), 0, "not in the middle of it");
+            if !stays {
+                scene.player(1).saved.pos = Pos::new(51, 50);
+            }
+            scene.request(1, MapRequest::NpcClose { id: talker });
+            scene.wait(100);
+            assert_eq!(scene.var(1, "touched"), touched);
+        }
+    }
+
     #[test]
     fn a_copy_for_one_player_leaves_when_nobody_uses_it() {
         let text = "a,50,50,4\tscript\tMaker\t100,{\n\t@copy$ = duplicate_dynamic(\"Model\");\n\tend;\n}\n\

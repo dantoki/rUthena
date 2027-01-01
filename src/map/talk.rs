@@ -264,7 +264,11 @@ impl Map {
             player.send(play::wait_close(running.npc.id));
             running.wait = Wait::Close;
         }
-        player.script = Some(running);
+        if matches!(running.wait, Wait::Until { bar: false, .. }) {
+            player.asleep.push(running);
+        } else {
+            player.script = Some(running);
+        }
     }
 
     /// Gives a waiting script its answer and lets it carry on.
@@ -449,9 +453,20 @@ impl Map {
         let idle = self.players.get_mut(&id).filter(|p| p.loaded && p.script.is_none());
         if let Some(event) = idle.and_then(|p| p.events.pop_front())
             && let Some(program) = event.npc.program().cloned()
+            && self.still_touches(id, &event)
         {
             self.run_script(Some(id), Running::new(program, event.label, event.npc), now);
         }
+    }
+
+    /// Whether the player still stands where an `OnTouch` was about, or the
+    /// event is another one.
+    fn still_touches(&self, id: u32, event: &Event) -> bool {
+        let is = |label| event.npc.label(label) == Some(event.label);
+        let Some((dx, dy)) = event.npc.touch.filter(|_| is("OnTouch") || is("OnTouch_")) else { return true };
+        let (Some(player), Some(s)) = (self.players.get(&id), self.npcs.get(&event.npc.id)) else { return false };
+        let pos = player.pos();
+        s.pos.x.abs_diff(pos.x) <= dx && s.pos.y.abs_diff(pos.y) <= dy && s.visible_to(player)
     }
 
     pub(crate) fn killed_event(&mut self, event: Option<Arc<str>>, killer: Option<u32>, mob: &Mob) {
@@ -586,18 +601,45 @@ impl Map {
         {
             self.run_player_timers(id, now);
         }
+        let up = |r: &Running| matches!(r.wait, Wait::Until { due, .. } if due <= now);
+        let sleepers = self.players.values().filter(|p| p.asleep.iter().any(up));
+        for id in sleepers.map(Player::id).collect::<Vec<_>>() {
+            self.end_sleep(id, now);
+        }
         let awake = |p: &&Player| match &p.script {
-            Some(running) => {
-                matches!(running.wait, Wait::Until { due, bar: false } | Wait::Rows { due, .. } if due <= now)
-            }
-            None => p.loaded && !p.events.is_empty(),
+            Some(running) => matches!(running.wait, Wait::Rows { due, .. } if due <= now),
+            None => p.beneath.is_some() || p.loaded && !p.events.is_empty(),
         };
         let ids: Vec<u32> = self.players.values().filter(awake).map(Player::id).collect();
         for id in ids {
-            match self.players.get_mut(&id).and_then(|p| p.script.take()) {
+            let Some(player) = self.players.get_mut(&id) else { continue };
+            match player.script.take() {
                 Some(running) => self.wake_up(Some(id), running, now),
+                None if player.beneath.is_some() => {
+                    player.script = player.beneath.take().map(|running| *running);
+                    self.note_talk(id);
+                }
                 None => self.next_event(id, now),
             }
+        }
+    }
+
+    /// Goes on with the scripts of a player whose `sleep2` is over, even in
+    /// the middle of a conversation with another NPC.
+    fn end_sleep(&mut self, id: u32, now: u64) {
+        let Some(player) = self.players.get_mut(&id) else { return };
+        let is_due = |r: &mut Running| matches!(r.wait, Wait::Until { due, .. } if due <= now);
+        for running in player.asleep.extract_if(.., is_due).collect::<Vec<_>>() {
+            let Some(player) = self.players.get_mut(&id) else { return };
+            let before = player.script.take();
+            self.wake_up(Some(id), running, now);
+            let Some(player) = self.players.get_mut(&id) else { return };
+            match (&player.script, before) {
+                (Some(_), Some(before)) => player.beneath = Some(Box::new(before)),
+                (None, before) => player.script = before,
+                (Some(_), None) => {}
+            }
+            self.note_talk(id);
         }
     }
 

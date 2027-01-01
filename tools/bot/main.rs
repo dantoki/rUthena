@@ -30,10 +30,33 @@ struct Args {
     /// Milliseconds between a player's walks.
     #[arg(long, default_value_t = 1000)]
     walk_every: u64,
+    /// Also fight, cast, talk and change maps. The accounts must be game masters.
+    #[arg(long)]
+    busy: bool,
 }
+
+/// Where busy players go: many in one field, the rest spread out.
+const PLACES: [&str; 8] = [
+    "prt_fild08 170 360",
+    "prt_fild08 170 360",
+    "prontera 156 180",
+    "pay_fild01 200 200",
+    "gef_fild07 180 180",
+    "moc_fild12 160 300",
+    "geffen 120 60",
+    "payon 170 100",
+];
+
+/// Busy players prepare all at once, which is no usual load.
+const SETTLE: Duration = Duration::from_secs(8);
+
+/// What a busy player says once in the world.
+const PREPARE: [&str; 4] = ["@blvl 98", "@allskill", "@allstats", "@heal"];
 
 #[derive(Default)]
 struct Report {
+    /// The longest answer while everybody still prepared.
+    first: Duration,
     /// Time from a clock request to its answer: how long the map loop lags.
     answers: Vec<Duration>,
     packets: HashMap<u16, u64>,
@@ -83,6 +106,10 @@ async fn main() -> anyhow::Result<()> {
         answers.last().copied().unwrap_or_default(),
         answers.len()
     );
+    if args.busy {
+        let first = reports.iter().map(|r| r.first).max().unwrap_or_default();
+        println!("worst while all prepared at once: {first:.2?}");
+    }
     let mut by_id: HashMap<u16, u64> = HashMap::new();
     for (id, count) in reports.iter().flat_map(|r| &r.packets) {
         *by_id.entry(*id).or_default() += count;
@@ -138,7 +165,18 @@ async fn play(mut player: Player, seed: u64, args: &Args, ready: &Barrier, stop:
     let start = tokio::time::Instant::now() + offset;
     let mut walk = tokio::time::interval_at(start, every);
     let mut clock = tokio::time::interval_at(start + every / 2, every);
-    let mut asked = None;
+    let mut asked: Option<Instant> = None;
+    let begun = Instant::now();
+    let mut monsters: Vec<u32> = Vec::new();
+    if args.busy {
+        let job = [3, 9, 2, 7, 11][random(5) as usize];
+        let place = PLACES[random(PLACES.len() as u64) as usize];
+        for line in
+            [&format!("@jobchange {job}"), &format!("@warp {place}")].into_iter().chain(&PREPARE.map(String::from))
+        {
+            report.lost |= player.say(line).await.is_err();
+        }
+    }
     while !stop.load(Ordering::Relaxed) {
         let sent = tokio::select! {
             packet = player.connection.next() => {
@@ -161,14 +199,39 @@ async fn play(mut player: Player, seed: u64, args: &Args, ready: &Barrier, stop:
                     }
                 }
                 if id_of(&packet) == 0x007f && let Some(since) = asked.take() {
-                    report.answers.push(Instant::elapsed(&since));
+                    let settled = !args.busy || since.duration_since(begun) > SETTLE;
+                    if settled {
+                        report.answers.push(since.elapsed());
+                    } else {
+                        report.first = report.first.max(since.elapsed());
+                    }
+                }
+                match id_of(&packet) {
+                    0x0091 => {
+                        monsters.clear();
+                        // The other map may not know the question.
+                        asked = None;
+                    }
+                    // A unit comes into view; kind 5 is a monster.
+                    0x09fd..=0x09ff if packet[4] == 5 && monsters.len() < 32 => {
+                        monsters.push(u32::from_le_bytes([packet[5], packet[6], packet[7], packet[8]]));
+                    }
+                    0x0080 => {
+                        let gone = u32::from_le_bytes([packet[2], packet[3], packet[4], packet[5]]);
+                        monsters.retain(|m| *m != gone);
+                    }
+                    _ => {}
                 }
                 Ok(())
             }
             _ = walk.tick() => {
-                let near = |home: u16, r: u64| (i64::from(home) + r as i64 - 5).max(1) as u16;
-                let to = Pos::new(near(home.x, random(11)), near(home.y, random(11)));
-                player.walk(to).await
+                if args.busy && random(2) == 0 {
+                    act(&mut player, &monsters, seed, &mut random).await
+                } else {
+                    let near = |home: u16, r: u64| (i64::from(home) + r as i64 - 5).max(1) as u16;
+                    let to = Pos::new(near(home.x, random(11)), near(home.y, random(11)));
+                    player.walk(to).await
+                }
             }
             _ = clock.tick(), if asked.is_none() => {
                 asked = Some(Instant::now());
@@ -181,4 +244,28 @@ async fn play(mut player: Player, seed: u64, args: &Args, ready: &Barrier, stop:
         }
     }
     report
+}
+
+/// One thing a busy player does instead of walking.
+async fn act(
+    player: &mut Player,
+    monsters: &[u32],
+    seed: u64,
+    random: &mut impl FnMut(u64) -> u64,
+) -> anyhow::Result<()> {
+    match random(20) {
+        0..8 if !monsters.is_empty() => player.attack(monsters[random(monsters.len() as u64) as usize]).await,
+        0..13 => player.say(&format!("hello from {seed}")).await,
+        13..16 => player.say("@monster 1002 1").await,
+        16..19 => {
+            // Heal, or Storm Gust around oneself.
+            let skill = [28, 89][random(2) as usize];
+            let cast = format!("@useskill {skill} 10 {}", player.name);
+            player.say(&cast).await
+        }
+        _ => {
+            let place = PLACES[random(PLACES.len() as u64) as usize];
+            player.say(&format!("@warp {place}")).await
+        }
+    }
 }

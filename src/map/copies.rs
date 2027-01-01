@@ -109,8 +109,9 @@ impl Map {
         }
         let patience = self.setting("feature_dynamicnpc_timeout").max(1000) as u64;
         for player in self.players.values() {
-            let busy = [player.script.as_ref().map(|s| s.npc.id), player.shop];
-            self.guides.iter_mut().filter(|g| busy.contains(&Some(g.npc))).for_each(|g| g.used = now);
+            let scripts = player.script.iter().chain(&player.asleep).chain(player.beneath.as_deref());
+            let busy: Vec<u32> = scripts.map(|s| s.npc.id).chain(player.shop).collect();
+            self.guides.iter_mut().filter(|g| busy.contains(&g.npc)).for_each(|g| g.used = now);
         }
         self.end_guides(|g| now.saturating_sub(g.used) >= patience);
     }

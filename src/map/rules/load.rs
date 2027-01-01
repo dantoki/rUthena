@@ -244,6 +244,24 @@ fn mend(file: &str, text: &mut String) -> anyhow::Result<()> {
         anyhow::ensure!(text.contains(MASTER), "the rules have no {MASTER}");
         *text = text.replace(MASTER, "x = tx; y = ty;");
     }
+    // Monsters use skills on the ground too, and are no players.
+    if file.ends_with("map/skill.cpp") {
+        const LEAVES: &str = "if( !status_isdead(*src) && ((TBL_PC*)src)->state.warping";
+        anyhow::ensure!(text.contains(LEAVES), "the rules have no {LEAVES}");
+        *text = text.replace(LEAVES, "if( src->type == BL_PC && !status_isdead(*src) && ((TBL_PC*)src)->state.warping");
+        // No rule changes by this: it only saves the time of cells with nothing to do.
+        const CELL: &str = "if( !group->state.guildaura && (DIFF_TICK(tick,group->tick) >= group->limit";
+        anyhow::ensure!(text.matches(CELL).count() == 1, "the rules have no {CELL}");
+        *text = text.replace(CELL, &format!("if( host_ground_idle(unit, tick) ) return 0; {CELL}"));
+        const TARGET: &str = "if( battle_check_target(unit,bl,group->target_flag) <= 0 )";
+        anyhow::ensure!(text.matches(TARGET).count() == 1, "the rules have no {TARGET}");
+        let once = "if( host_ground_spares(unit, bl, tick) ) return 0; \
+                    if( battle_check_target(unit,bl,group->target_flag) <= 0 && (host_ground_spare(unit, bl, tick + 1), true) )";
+        *text = text.replace(TARGET, once);
+        const NEXT: &str = "ts->tick = tick+sg->interval;";
+        anyhow::ensure!(text.matches(NEXT).count() == 1, "the rules have no {NEXT}");
+        *text = text.replace(NEXT, &format!("{NEXT} host_ground_spare(unit, bl, ts->tick);"));
+    }
     if file.ends_with("map/status.cpp") {
         // A bug of rAthena: the tables of a job end at its highest level, and
         // players above it read past them. There rAthena finds the zeros that
@@ -258,7 +276,7 @@ fn mend(file: &str, text: &mut String) -> anyhow::Result<()> {
         anyhow::ensure!(text.contains(BONUS), "the rules have no {BONUS}");
         *text = text.replace(BONUS, "if( job_info != nullptr && sd->status.job_level <= job_info->job_bonus.size() ){");
     }
-    Ok(())
+    super::rustemu::mend(file, text)
 }
 
 /// Gives a function another name where it is defined.
@@ -332,7 +350,9 @@ pub(crate) fn load_with(
     let sales = own("sales.hpp", include_str!("sales.hpp"));
     let battles = own("battleground.hpp", include_str!("battleground.hpp"));
     let travel = own("travel.hpp", include_str!("travel.hpp"));
-    files.splice(HEADERS.len()..HEADERS.len(), [shared.clone(), host, battles, vendors, sales, travel, own_commands]);
+    let rustemu = own("rustemu.hpp", include_str!("rustemu.hpp"));
+    let ours = [shared.clone(), rustemu, host, battles, vendors, sales, travel, own_commands];
+    files.splice(HEADERS.len()..HEADERS.len(), ours);
     // This client looks for the sprite and place of goods in its cash shop
     // without any patch.
     let mut defines = vec![("PACKETVER", CLIENT), ("ENABLE_CASHSHOP_PREVIEW_PATCH", 1)];

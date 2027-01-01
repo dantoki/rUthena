@@ -316,6 +316,8 @@ impl Map {
         for id in ids {
             self.close_script(id);
             let Some(player) = self.players.get_mut(&id) else { continue };
+            player.asleep.clear();
+            player.beneath = None;
             player.send(play::cutin(b"", u8::MAX));
             player.events.clear();
             player.cloaks.clear();
@@ -417,6 +419,8 @@ impl Map {
         let talking: Vec<u32> = self.players.values().filter(talking).map(Player::id).collect();
         talking.into_iter().for_each(|id| self.close_script(id));
         for player in self.players.values_mut() {
+            player.asleep.retain(|running| running.npc.id != id);
+            player.beneath.take_if(|running| running.npc.id == id);
             player.events.retain(|event| event.npc.id != id);
             player.touching = player.touching.filter(|t| *t != id);
             player.shop = player.shop.filter(|s| *s != id);

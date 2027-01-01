@@ -227,8 +227,8 @@ fn monsters_kill_and_the_dead_return() {
         s.wait(1000);
         assert!(s.map.monsters[&boss].hp >= hp);
         assert_eq!(s.player(1).pos(), place, "{ruleset:?} a dead player walks");
+        // At once, as there is no other map to go to and the boss still stands here.
         s.request(1, MapRequest::Respawn);
-        s.wait(100);
         let there = s.map.players.get(&1).is_none_or(|p| !p.is_dead());
         assert!(there, "{ruleset:?} still dead");
         s.check();

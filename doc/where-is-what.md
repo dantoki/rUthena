@@ -10,6 +10,7 @@ an update keeps your changes.
 |---|---|
 | `conf/login_athena.conf`, `char_athena.conf`, `map_athena.conf`, `inter_athena.conf` | One file, `conf/rusthena.toml` |
 | `conf/battle/*.conf` | The same. Rates and the experience lost by dying are in `conf/rusthena.toml` |
+| | `conf/battle/rustemu.conf`: settings only this server has. All are off, which plays like rAthena |
 | `conf/import/battle_conf.txt` | The same; what is in there wins |
 | `conf/msg_conf/map_msg.conf` | The same |
 | `conf/groups.yml`, `conf/atcommands.yml`, `conf/motd.txt` | The same. `rusthena group NAME NUMBER` sets an account's group |

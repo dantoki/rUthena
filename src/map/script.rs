@@ -1843,6 +1843,7 @@ impl ScriptHost<'_> {
             unitkill => {
                 let id = count(t.int(self, args, 0)?);
                 if self.map.monsters.contains_key(&id) {
+                    self.map.end_slaves(id);
                     self.map.remove_monster(id, rusthena_protocol::server::Vanish::Died, now);
                 } else if self.map.is_target(id) {
                     self.map.die(id, npc_id);

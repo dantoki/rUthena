@@ -109,6 +109,7 @@ mod market;
 mod realm;
 #[cfg(test)]
 mod reload;
+mod rustemu;
 mod sales;
 #[cfg(test)]
 mod scripting;

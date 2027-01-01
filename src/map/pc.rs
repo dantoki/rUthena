@@ -177,6 +177,10 @@ pub struct Player {
 
     pub(crate) temp: Vars,
     pub(crate) script: Option<Running>,
+    /// Scripts in `sleep2`. The player is free meanwhile.
+    pub(crate) asleep: Vec<Running>,
+    /// A conversation that a script which woke up interrupts with its own.
+    pub(crate) beneath: Option<Box<Running>>,
     /// Waits until the running script ends.
     pub(crate) events: VecDeque<Event>,
     /// `addtimer`: when, and the event to run.
@@ -238,6 +242,8 @@ impl Player {
             next_sp: 0,
             temp: Vars::default(),
             script: None,
+            asleep: Vec::new(),
+            beneath: None,
             events: VecDeque::new(),
             timers: Vec::new(),
             shop: None,

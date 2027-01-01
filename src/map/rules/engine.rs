@@ -40,6 +40,40 @@ const COLLECT_LEAST: usize = 2_000;
 const REGENERATE_MS: u64 = 500;
 /// Pets and elementals decide what to do this often.
 const THINK_MS: u64 = 100;
+/// How often skills on the ground hit and end, as rAthena's
+/// `SKILLUNITTIMER_INTERVAL`.
+const GROUND_MS: u64 = 100;
+/// Cells that `skill_unit_timer_sub` changes while they go on.
+pub(super) const RESTLESS_CELLS: [&str; 16] = [
+    "UNT_BLASTMINE",
+    "UNT_SKIDTRAP",
+    "UNT_LANDMINE",
+    "UNT_SHOCKWAVE",
+    "UNT_SANDMAN",
+    "UNT_FLASHER",
+    "UNT_CLAYMORETRAP",
+    "UNT_FREEZINGTRAP",
+    "UNT_TALKIEBOX",
+    "UNT_ANKLESNARE",
+    "UNT_B_TRAP",
+    "UNT_REVERBERATION",
+    "UNT_NETHERWORLD",
+    "UNT_WALLOFTHORN",
+    "UNT_SANCTUARY",
+    "UNT_TATAMIGAESHI",
+];
+pub(super) const RESTLESS_SKILLS: [&str; 10] = [
+    "WZ_METEOR",
+    "SU_CN_METEOR",
+    "SU_CN_METEOR2",
+    "AG_VIOLENT_QUAKE_ATK",
+    "AG_ALL_BLOOM_ATK",
+    "AG_ALL_BLOOM_ATK2",
+    "NPC_RAINOFMETEOR",
+    "HN_METEOR_STORM_BUSTER",
+    "CR_GRANDCROSS",
+    "NPC_GRANDDARKNESS",
+];
 
 pub(crate) struct Timer {
     pub id: i64,
@@ -183,6 +217,15 @@ pub(crate) struct Engine {
     kept: usize,
     next_regeneration: u64,
     next_thought: u64,
+    next_ground: u64,
+    /// Cells and skills that do something even with nobody near.
+    restless: (Vec<i64>, Vec<i64>),
+    /// Whom a skill on the ground leaves alone, and until when: those who are
+    /// no target for this moment, the others until its next blow. Every cell
+    /// around somebody would ask the rules again.
+    pub spared: HashMap<(i64, u32), i64>,
+    /// Kinds of monsters, and whether they use a skill as soon as they appear.
+    pub casts_on_spawn: IdMap<bool>,
 }
 
 /// Fields of players that both sides change: the part of the record and the
@@ -381,6 +424,7 @@ impl Map {
             state: program.state(),
             rules: Some(rules.clone()),
             next_timer: FIRST_TIMER,
+            restless: (RESTLESS_CELLS.map(constant).to_vec(), RESTLESS_SKILLS.map(constant).to_vec()),
             kinds: Kinds {
                 player: constant("BL_PC"),
                 monster: constant("BL_MOB"),
@@ -1411,6 +1455,17 @@ impl Map {
                 self.engine.timers.insert((now + timer.every, timer.id), timer);
             }
         }
+        if now >= self.engine.next_ground && !self.engine.things.is_empty() {
+            self.engine.next_ground = now + GROUND_MS;
+            self.engine.spared.retain(|_, until| *until > now as i64);
+            let ground = self.engine.kinds.ground;
+            if self.engine.things.values().any(|t| t.kind & ground != 0) {
+                self.rule(
+                    "skill_unit_timer",
+                    &mut [Value::Int(0), Value::Int(now as i64), Value::Int(0), Value::Int(0)],
+                );
+            }
+        }
         if now >= self.engine.next_regeneration {
             self.engine.next_regeneration = now + REGENERATE_MS;
             self.rule("host_regen", &mut [Value::Int(now as i64)]);
@@ -1773,6 +1828,59 @@ impl Map {
             );
             map.engine.moving = false;
         });
+    }
+
+    /// Somebody who protects others with Devotion, or who may be protected.
+    pub(crate) fn mind_devotion(&mut self, id: u32) {
+        const DEVOTION: u16 = 255;
+        let guards = |p: &Player| p.saved.skills.iter().any(|s| s.id == DEVOTION);
+        if self.has_rules() && (self.engine.busy.contains(&id) || self.players.get(&id).is_some_and(guards)) {
+            self.unit_rule("rustemu_devotion_step", id, &[]);
+        }
+    }
+
+    /// An attack or skill asked for while walking is remembered, and done as
+    /// soon as a step ends close enough. The client asks only once.
+    pub(crate) fn act_on_step(&mut self, id: u32) {
+        let Some(unit) = self.engine.units.get(&id).map(|u| u.object) else { return };
+        let Some(ud) = self.part(unit, "ud") else { return };
+        if self.int(ud, "stepaction") != 0 {
+            self.with_rules(|map| {
+                // rAthena's INVALID_TIMER: here nothing else waits for the step.
+                let now = Value::Int(map.clock as i64);
+                map.rule("unit_step_timer", &mut [Value::Int(-1), now, Value::Int(id.into()), Value::Int(0)]);
+            });
+        }
+    }
+
+    /// The number of the skill on the ground that a cell belongs to.
+    pub(crate) fn ground_group(&mut self, cell: Obj) -> i64 {
+        self.part(cell, "group").map_or(0, |group| self.int(group, "group_id"))
+    }
+
+    /// Whether `skill_unit_timer_sub` would do nothing for a cell: it goes on,
+    /// has nobody near and is none of those that change by themselves. Most
+    /// cells of a Storm Gust are like that, and asking the rules takes long.
+    pub(crate) fn ground_idle(&mut self, unit: Obj, now: i64) -> bool {
+        let Some(group) = self.part(unit, "group") else { return false };
+        let kind = self.int(group, "unit_id");
+        let skill = self.int(group, "skill_id");
+        if self.engine.restless.0.contains(&kind) || self.engine.restless.1.contains(&skill) {
+            return false;
+        }
+        let age = now - self.int(group, "tick");
+        if age >= self.int(group, "limit") || age >= self.int(unit, "limit") {
+            return false;
+        }
+        let range = self.int(unit, "range");
+        if range < 0 || self.int(group, "interval") == -1 {
+            return true;
+        }
+        let (x, y) = (self.int(unit, "x"), self.int(unit, "y"));
+        let kinds = self.int(group, "bl_flag");
+        let found = self.inside((x - range, y - range, x + range, y + range), kinds);
+        let group = self.ground_group(unit);
+        found.iter().all(|(id, _)| self.engine.spared.get(&(group, *id)).is_some_and(|until| now < *until))
     }
 
     /// Players who came into each other's view also see each other's marks.
