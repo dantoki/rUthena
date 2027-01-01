@@ -804,6 +804,11 @@ impl Compiler<'_> {
             let args = self.list_until(")")?;
             return self.call(word, args);
         }
+        // A function or command before the end of a statement needs none.
+        let called = self.names.commands.contains(&lower) || self.functions.contains_key(&Symbol::new(word));
+        if called && self.peek() == &Token::Sym(";") {
+            return self.call(word, 0);
+        }
         if let Some(value) = self.names.constants.get(&lower) {
             self.emit(Op::Int(*value));
             return Ok(());

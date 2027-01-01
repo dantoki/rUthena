@@ -519,6 +519,26 @@ mod scripts {
         assert!(copy(&scene).is_none() && !scene.map.npcs.contains_key(&id));
     }
 
+    /// As in the monster race: no brackets, and the value counts.
+    #[test]
+    fn functions_need_no_brackets_before_the_end_of_a_statement() {
+        let text = r#"
+a,50,50,4	script	Counter	100,{
+function	Three	{
+	return 3;
+}
+	three = Three;
+	.@sum = 4 + Three;
+	sum = .@sum;
+	end;
+}
+"#;
+        let mut scene = Scene::with(text);
+        let _rx = scene.join(1, Pos::new(52, 50));
+        scene.talk(1, "Counter");
+        assert_eq!(["three", "sum"].map(|name| scene.var(1, name)), [3, 7]);
+    }
+
     /// `callfunc` gives the function the array itself, not its first value.
     #[test]
     fn functions_change_the_arrays_of_the_npc_that_calls_them() {
